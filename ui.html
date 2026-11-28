@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-wDkLDgw1U5LO3NZGPiQjzu9MHiouZGxRQ1WgrQWfqCo='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-GUZ7AHCPOs80k7UjH70AYB74S4lHLfvq08+Z0ssiPQI='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>Calcium</title>
 <style>
@@ -421,6 +421,8 @@ const send = (c, a) => browserApi.send(c, a);
 if (browserApi.platform === 'darwin') document.body.classList.add('mac'); else document.body.classList.add('overlay');
 
 const tabsEl = $('tabs'), url = $('url'), omni = $('omni');
+url.addEventListener('focus', () => send('address-focus', true));
+url.addEventListener('blur', () => send('address-focus', false));
 let state = null, editing = false, drag = null;
 
 // ---------- Toolbar
@@ -863,6 +865,8 @@ function render(s) {
   state = s;
   document.body.classList.toggle('onboarding',!!s.onboarding);
   document.body.classList.toggle('find', !!s.findOpen);
+  const list = $('vtabs'), pinned = $('pinnedtabs');
+  const scrollTop = list.scrollTop, pinnedScrollTop = pinned.scrollTop;
   renderSide(s);
   // Tab strip is redrawn only if tabs actually changed (no needless DOM work or image loads)
   const fold = text => text.toLowerCase().normalize('NFKD').replace(/\p{M}/gu,'').replace(/ı/g,'i');
@@ -871,10 +875,8 @@ function render(s) {
   const tKey = s.activeId + '|' + JSON.stringify(visibleTabs) + '|' + JSON.stringify(s.selectedTabIds)+'|'+s.tabSelectionMode;
   if (tKey !== tabsKey) {
     tabsKey = tKey;
-    const list = $('vtabs'), pinned = $('pinnedtabs');
     const ids = new Set(s.tabs.map(tab => tab.id));
     const tabRemoved = s.vertical && previousState?.tabs.some(tab => !ids.has(tab.id));
-    const scrollTop = list.scrollTop, pinnedScrollTop = pinned.scrollTop;
     reconcileTabs($('pinnedtabs'),s.vertical?visibleTabs.filter(t=>t.pinned):[],s);
     reconcileTabs(tabsEl,visibleTabs.filter(t=>!s.vertical||!t.pinned),s);
     if (s.vertical && !tabRemoved && previousState?.activeId !== s.activeId) { const on = tabsEl.querySelector('.tab.on'); if (on) { const y = on.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop; if (y < list.scrollTop) list.scrollTop = y; else if (y + on.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = y + on.offsetHeight - list.clientHeight; } }

@@ -1,0 +1,5 @@
+- Fixed normal session restoration when a private window stays open.
+- Made downloads appear before file details finish loading.
+- Preserved scroll position when closing tabs or changing site data protection.
+- Fixed image preview notification flicker and blocked page search shortcuts while editing the address.
+- Kept browser theme colors out of web page backgrounds and improved recovery from stalled navigation.

@@ -285,11 +285,11 @@ function broadcastTextShortcuts(){for(const t of allTabs())if(t.view&&!t.view.we
 // Session: URLs of open tabs. Local pages are stored by short name (calcium://...) so they open even if the folder moves.
 const SESSION_FILE = path.join(app.getPath('userData'), 'oturum.json');
 // Incognito windows are not saved. When the last normal window closes (or on quit) the last snapshot is kept.
-let lastSessionData = null, quitting = false;
+let lastSessionData = null, quitting = false, restoringSession = false;
 function sessionData() {
   saveCtx();
   const ws = windows.filter((w) => !w.incognito);
-  if (!ws.length || quitting && lastSessionData) return lastSessionData;
+  if (!ws.length || restoringSession || quitting && lastSessionData) return lastSessionData;
   lastSessionData = { windows: ws.map((w) => {
     const list = [];
     let active = 0;
@@ -303,7 +303,17 @@ function sessionData() {
   }).filter((x) => x.tabs.length) };
   return lastSessionData;
 }
-const saveSession = (now = false) => writeList(SESSION_FILE, sessionData, now);
+let sessionTimer;
+function saveSession(now = false) {
+  if (restoringSession) return;
+  clearTimeout(sessionTimer);
+  const write = () => {
+    const snapshot = sessionData();
+    if (snapshot) writeList(SESSION_FILE, () => snapshot, true);
+  };
+  if (now) write();
+  else sessionTimer = setTimeout(write, 2000);
+}
 
 // ------------------------------------------- UI language (i18n.js). Turkish source; English comes from the dictionary.
 // 'auto': Turkish if the Windows language is Turkish, otherwise English. Chromium's own language (Accept-Language sent
@@ -696,11 +706,21 @@ async function go(wc, url, savedNavigation) {
   const p = prepareUrl(wc, url);
   if (savedNavigation?.entries[savedNavigation.index]?.url === p.url) {
     try {
-      wc.navigationHistory.restore(savedNavigation).catch(() => {});
-      return;
+      await wc.navigationHistory.restore(savedNavigation);
+      if (wc.isDestroyed() || navigationEpoch.get(wc) !== epoch || wc.getURL() === p.url) return;
     } catch {}
   }
-  wc.loadURL(p.url, { userAgent: p.ua }).catch(() => {});
+  if (wc.isDestroyed() || navigationEpoch.get(wc) !== epoch) return;
+  wc.loadURL(p.url, { userAgent: p.ua }).catch(error => {
+    if (error?.code === 'ERR_ABORTED' || error?.errno === -3 ||
+        wc.isDestroyed() || navigationEpoch.get(wc) !== epoch) return;
+    const tab = byWcId.get(wc.id);
+    if (!tab) return;
+    tab.pendingLoadUrl = p.url;
+    tab.loading = false;
+    tab.title = 'Sayfa açılamadı';
+    inWin(tab.w, pushState);
+  });
 }
 
 // ---------------------------------------------------------------- Google data cleanup
@@ -1134,7 +1154,7 @@ function createView(tab) {
       preload: path.join(__dirname, 'page-preload.js')
     }
   });
-  view.setBackgroundColor((effectiveTheme().page) || (nativeTheme.shouldUseDarkColors ? '#202124' : '#ffffff'));
+  view.setBackgroundColor('#ffffff');
   const wc = view.webContents;
   if (!tab.w) tab.w = W;
   // This tab's events always run in the context of its own window
@@ -1188,15 +1208,30 @@ function createView(tab) {
     schedulePush();
   });
   on('did-start-loading', () => { tab.loading = true; schedulePush(); });
-  on('did-stop-loading', () => { tab.loading = false; if (!tab.pendingNavigation) tab.url = wc.getURL() || tab.url; schedulePush(); });
+  let navigationTimer;
+  const clearNavigationTimer = () => clearTimeout(navigationTimer);
+  wc.once('destroyed', clearNavigationTimer);
+  on('did-stop-loading', () => { clearNavigationTimer(); tab.loading = false; schedulePush(); });
+  on('will-navigate', () => navigationEpoch.set(wc, (navigationEpoch.get(wc) || 0) + 1));
   on('did-start-navigation', (e) => {
     if (e.isMainFrame && tab.homePlaceholder && !isNewtab(e.url) && e.url !== 'about:blank') {
       tab.homePlaceholder = false; tab.w.homeTab = null; tabs.push(tab);
       W.selectedTabIds = [tab.id]; W.tabSelectionAnchor = tab.id;
     }
-    if (e.isMainFrame && !e.isSameDocument) { navigationEpoch.set(wc,(navigationEpoch.get(wc)||0)+1); tab.blocked = 0; tab.favicon = null; tab.iconColor=null; }
+    if (e.isMainFrame && !e.isSameDocument) {
+      tab.pendingLoadUrl = e.url;
+      tab.blocked = 0; tab.favicon = null; tab.iconColor=null;
+      clearNavigationTimer();
+      navigationTimer = setTimeout(() => {
+        if (wc.isDestroyed()) return;
+        wc.stop();
+        tab.loading = false;
+        tab.title = 'Sayfa yanıt vermedi - yenileyin';
+        inWin(tab.w, pushState);
+      }, 45000);
+    }
   });
-  on('did-navigate', (_e, url, code) => { tab.formDirty=false;tab.mediaPermission=false;tab.url = url; if (!code || code < 400) recordVisit(tab, url, wc); pushState(); });
+  on('did-navigate', (_e, url, code) => { tab.pendingLoadUrl=null;tab.formDirty=false;tab.mediaPermission=false;tab.url = url; if (!code || code < 400) recordVisit(tab, url, wc); pushState(); });
   on('did-navigate-in-page', (_e, url, isMain, frameProcessId, frameRoutingId) => {
     if(tab.w.incognito){try{wc.sendToFrame([frameProcessId,frameRoutingId],'calcium-private-content-refresh');}catch{}}
     if (!isMain) return;
@@ -1205,7 +1240,7 @@ function createView(tab) {
     pushState();
   });
   on('did-fail-load', (_e, code, _desc, _url, isMain) => {
-    if (isMain && code !== -3) { tab.title = 'Sayfa açılamadı'; pushState(); }
+    if (isMain && code !== -3) { clearNavigationTimer(); tab.loading = false; tab.title = 'Sayfa açılamadı'; pushState(); }
   });
   on('audio-state-changed', (e) => {
     if (tab.audible && !e.audible) tab.lastActive = Date.now();
@@ -1229,7 +1264,7 @@ function createView(tab) {
     if ((tab.volume ?? 100) === 100) return;
     applyVolume(wc, isMain ? null : webFrameMain.fromId(pid, rid), tab.volume);
   });
-  on('render-process-gone', () => { tab.title = 'Sayfa çöktü - yenileyin'; tab.loading = false; pushState(); });
+  on('render-process-gone', () => { clearNavigationTimer(); tab.title = 'Sayfa çöktü - yenileyin'; tab.loading = false; pushState(); });
   wc.setZoomFactor(1);
   wc.setZoomMode('disabled');
   on('before-mouse-event', (_event, input) => {
@@ -1293,15 +1328,21 @@ function recordVisit(tab, url, wc) {
 }
 
 // Previous session: tabs come back asleep (using no memory), only the active one is loaded.
-function restoreSession() {
-  let data = null;
-  data=readBoundedJson(SESSION_FILE,16*1024*1024,null);if(!data)return false;
+function restoreSession(data = readBoundedJson(SESSION_FILE,16*1024*1024,null)) {
+  if (!data) return false;
   const wins = data && Array.isArray(data.windows) ? data.windows : data && Array.isArray(data.tabs) ? [data] : [];   // old format: single window
   let any = false;
-  for (const entry of wins.slice(0, 20)) {
-    if (any) createWindow();
-    if (restoreWindow(entry)) any = true;
+  restoringSession = true;
+  try {
+    for (const entry of wins.slice(0, 20)) {
+      if (!entry?.tabs?.length) continue;
+      if (any) createWindow();
+      if (restoreWindow(entry)) any = true;
+    }
+  } finally {
+    restoringSession = false;
   }
+  if (any) saveSession();
   return any;
 }
 function restoreWindow(data) {
@@ -1813,21 +1854,28 @@ function layoutHoverZoomNotice(owner){
   const {width}=owner.win.getContentBounds();
   const top=owner.win.isFullScreen()?16:(vertical()?TOOLBAR:uiHeight())+12;
   view.setBounds({x:Math.max(0,width-164),y:top,width:148,height:148});
-  owner.win.contentView.addChildView(view);
+  if (owner.win.contentView.children.at(-1) !== view) owner.win.contentView.addChildView(view);
 }
 function showHoverZoomNotice(owner,on){
   if(!owner?.win||owner.win.isDestroyed())return;
-  closeHoverZoomNotice(owner);
+  clearTimeout(owner.hoverZoomNoticeTimer);
   const {toolbar,accent,mode}=effectiveTheme();
   const dark=mode==='dark'||mode==='system'&&nativeTheme.shouldUseDarkColors;
   const background=toolbar||(dark?'#3c3c3c':'#ffffff');
   const color=on?(accent||(dark?'#a8c7fa':'#0b57d0')):(dark?'#a8abaf':'#5f6368');
+  const state=on?'ON':'OFF';
+  const existing = owner.hoverZoomNotice;
+  if (existing && !existing.webContents.isDestroyed()) {
+    existing.noticeState = { state, color, background };
+    if (existing.ready) updateHoverZoomNotice(owner, existing);
+    return;
+  }
   const view=owner.hoverZoomNotice=new WebContentsView({webPreferences:{session:owner.ses,sandbox:true,contextIsolation:true,nodeIntegration:false}});
+  view.noticeState = { state, color, background };
   view.setBackgroundColor('#00000000');
   view.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   view.webContents.on('will-navigate',event=>event.preventDefault());
   const title=uiLang()==='en'?'Image preview':'Fotoğraf önizleme';
-  const state=on?'ON':'OFF';
   const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
   body{margin:0;font:13px "Segoe UI",sans-serif;color:${dark?'#e3e3e3':'#1f1f1f'}} article{height:144px;box-sizing:border-box;display:grid;align-content:center;justify-items:center;gap:10px;background:${background};border:1px solid ${color};border-radius:16px}svg{width:40px;height:40px;fill:none;stroke:${color};stroke-width:1.7}strong{color:${color};font-size:15px}
   </style><article role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-4 5 5"/></svg><span>${title}</span><strong>${state}</strong></article>`;
@@ -1835,8 +1883,21 @@ function showHoverZoomNotice(owner,on){
     if(owner.hoverZoomNotice!==view||owner.win.isDestroyed())return;
     view.ready=true;
     inWin(owner,()=>layoutHoverZoomNotice(owner));
-    owner.hoverZoomNoticeTimer=setTimeout(()=>closeHoverZoomNotice(owner),1250);
+    updateHoverZoomNotice(owner, view);
   }).catch(()=>{if(owner.hoverZoomNotice===view)closeHoverZoomNotice(owner);});
+}
+function updateHoverZoomNotice(owner, view) {
+  const { state, color, background } = view.noticeState;
+  view.webContents.executeJavaScript(`{
+    const card = document.querySelector('article');
+    card.style.backgroundColor = ${JSON.stringify(background)};
+    card.style.borderColor = ${JSON.stringify(color)};
+    card.querySelector('svg').style.stroke = ${JSON.stringify(color)};
+    const label = card.querySelector('strong');
+    label.style.color = ${JSON.stringify(color)};
+    label.textContent = ${JSON.stringify(state)};
+  }`).catch(() => {});
+  owner.hoverZoomNoticeTimer = setTimeout(() => closeHoverZoomNotice(owner), 1250);
 }
 function setVolume(id, pct) {
   const t = getTab(id);
@@ -2161,10 +2222,17 @@ function pushState() {
     searchName: (SEARCH_ENGINES[settings.searchEngine] || SEARCH_ENGINES.google).name,
     downloads: { any: downloads.length > 0, active: active.length, progress: tot ? recv / tot : (active.length ? -1 : 1) }
   });
-  saveSession();
+  if (!W.incognito) saveSession();
 }
 
 const withActive = (fn) => { const t = activeTab(); if (t && t.view) fn(t.view.webContents, t); };
+function reloadActive(ignoreCache = false) {
+  withActive((wc, tab) => {
+    if (tab.pendingLoadUrl && !tab.loading) go(wc, tab.pendingLoadUrl);
+    else if (ignoreCache) wc.reloadIgnoringCache();
+    else wc.reload();
+  });
+}
 const goBack = () => withActive((wc) => (wc.navigationHistory ? wc.navigationHistory.goBack() : wc.goBack()));
 const goForward = () => withActive((wc) => (wc.navigationHistory ? wc.navigationHistory.goForward() : wc.goForward()));
 const goHome = () => withActive((wc, t) => { t.url = newtabUrl(); go(wc, t.url); });
@@ -2270,7 +2338,7 @@ ipcMain.on('ui', (e, cmd, arg) => {
       if(nav.canGoBack())newTab(nav.getEntryAtIndex(nav.getActiveIndex()-1).url,true,activeId);
     }); break;
     case 'forward': goForward(); break;
-    case 'reload': withActive((wc) => wc.reload()); break;
+    case 'reload': reloadActive(); break;
     case 'site-setting': updateSiteControl(arg);break;
     case 'saved-tabs': showSavedTabsPopup(arg); break;
     case 'site-dependencies': confirmSiteDependencies(arg);break;
@@ -2339,6 +2407,7 @@ ipcMain.on('ui', (e, cmd, arg) => {
       if (r.items.length) openOmni(); else if (overlayKind === 'omni') closeOverlay(false);
       break;
     }
+    case 'address-focus': w.addressFocused = arg === true; break;
     case 'omni-close': if (overlayKind === 'omni') closeOverlay(false); break;
     case 'newtab-query': if ((overlayKind === 'newtab' || overlayKind === 'address') && typeof arg === 'string') send('newtab-results', { q:arg, ...omniSuggest(arg) }); break;
     case 'newtab-submit': if ((overlayKind === 'newtab' || overlayKind === 'address') && typeof arg === 'string' && arg.trim()) {
@@ -2355,6 +2424,9 @@ function handleShortcut(input, fromUi = false) {
   if (input.type && input.type !== 'keyDown') return false;
   const ctrl = isMac ? input.meta : input.control;
   const k = (input.key || '').toLowerCase();
+  const addressOpen = ['address', 'newtab', 'omni'].includes(overlayKind) || (fromUi && W.addressFocused);
+  if (addressOpen && (ctrl && (k === 'f' || k === 'g') || k === 'f3')) return true;
+  if (input.isAutoRepeat && ctrl && input.shift && k === 'z') return true;
   if (input.shift && k === 'escape') { showTaskManager(); return true; }
   const clearedSelection = k === 'escape' && vertical() && W.tabSelectionMode;
   if (clearedSelection) { clearTabSelection(); pushState(); }
@@ -2395,7 +2467,7 @@ function handleShortcut(input, fromUi = false) {
   if (ctrl && k === 'p') { withActive((wc) => wc.print()); return true; }
   if (ctrl && input.shift && !input.alt && k === 'b') { const tab=activeTab(); if(tab&&!tab.homePlaceholder)sleepTabSelection([tab.id]); return true; }
   if (ctrl && k === 'd') { if (settings.bookmarksEnabled === false) { if(togglePin(activeId))revealPinChange(); } else toggleBookmark(); return true; }
-  if ((ctrl && k === 'r') || k === 'f5') { withActive((wc) => (input.shift || ctrl && k === 'f5' ? wc.reloadIgnoringCache() : wc.reload())); return true; }
+  if ((ctrl && k === 'r') || k === 'f5') { reloadActive(input.shift || ctrl && k === 'f5'); return true; }
   if (input.alt && k === 'home') { goHome(); return true; }
   if (k === 'f11') { win.setFullScreen(!win.isFullScreen()); return true; }
   if (ctrl && (k === 'tab'||input.code==='Tab')) {
@@ -2967,8 +3039,8 @@ function confirmSiteDependencies(arg){
 // Thorium: right-click menu on the reload button
 function showReloadMenu(pos) {
   popAt([
-    { label: 'Normal yeniden yükleme', ...hint('Ctrl+R'), click: () => withActive((wc) => wc.reload()) },
-    { label: 'Sert yeniden yükleme', ...hint('Ctrl+Shift+R'), click: () => withActive((wc) => wc.reloadIgnoringCache()) },
+    { label: 'Normal yeniden yükleme', ...hint('Ctrl+R'), click: () => reloadActive() },
+    { label: 'Sert yeniden yükleme', ...hint('Ctrl+Shift+R'), click: () => reloadActive(true) },
     { label: 'Önbelleği boşalt ve sert yeniden yükle', click: async () => { await ses.clearCache(); withActive((wc) => wc.reloadIgnoringCache()); } }
   ], pos);
 }
@@ -3305,7 +3377,11 @@ function themeColors() {
 function applyTheme() {
   const t = currentTheme();
   nativeTheme.themeSource = t.mode;              // pages' light/dark preference follows this too
-  forEachWin(() => { paintFrame(); pushState();if(W.findView)W.findView.webContents.send('page-update',pageData()); });
+  forEachWin(() => {
+    paintFrame();
+    pushState();
+    if (W.findView) W.findView.webContents.send('page-update', pageData());
+  });
   broadcastPages(); broadcastSavedTabs();
 }
 // Color of the window frame and Windows caption buttons
@@ -3387,14 +3463,14 @@ async function fileIcon(file) {
   return url;
 }
 
-async function downloadsList() {
+async function downloadsList(details = true) {
   return Promise.all(downloads.filter(d=>!d.incognito||W?.incognito).map(async (d) => {
     let exists = true;
-    if (d.state === 'completed') exists = await fsp.access(d.file).then(() => true, () => false);
+    if (details && d.state === 'completed') exists = await fsp.access(d.file).then(() => true, () => false);
     return {
       id: d.id, name: d.name, url: d.url || '', t: d.t || 0, received: d.received || 0, total: d.total || 0,
       state: d.state, paused: !!d.paused, canResume: !!(d.item && d.item.canResume()), exists,
-      icon: d.state === 'completed' && exists ? await fileIcon(d.file) : null
+      icon: details && d.state === 'completed' && exists ? await fileIcon(d.file) : null
     };
   }));
 }
@@ -3486,7 +3562,7 @@ function settingsSet(key, value) {
     case 'verticalTabs': if (typeof value !== 'boolean') return false; setVerticalTabs(value); return true;
     case 'uiFont': if(!validUiFont(value))return false;settings.uiFont=value;saveSettings(true);broadcastUiFont();return true;
     case 'language': if (!['tr', 'en'].includes(value)) return false; setLanguage(value); return true;
-    case 'pitchBlack': if (typeof value !== 'boolean') return false; settings.pitchBlack = value; saveSettings(); applyTheme(); return true;
+    case 'pitchBlack': if (typeof value !== 'boolean') return false; settings.pitchBlack = value; saveSettings(true); applyTheme(); return true;
 
     case 'verticalAutoHide': if (typeof value !== 'boolean') return false; if (value !== !!settings.verticalAutoHide) { if (settings.verticalTabs) toggleAutoHide(); else { settings.verticalAutoHide = value; saveSettings(); } } return true;
     case 'calciumProtection': case 'askDownloadLocation': case 'strictIsolation': case 'clearGoogleOnExit': return bool(key);
@@ -3631,7 +3707,7 @@ ipcMain.handle('page', async (e, cmd, arg) => {
   }
   if (kind === 'downloads') {
     if(cmd==='download-panel-close'){const panel=ow&&downloadPanels.get(ow);if(panel?.webContents===e.sender)panel.close();return {ok:true};}
-    if (cmd === 'downloads-list') return downloadsList();
+    if (cmd === 'downloads-list') return downloadsList(arg !== 'summary');
     if (/^dl-/.test(cmd)) return downloadAction(cmd, arg);
     return null;
   }
@@ -3865,9 +3941,9 @@ function closedWindow(w) {
 }
 
 function openNormalWindow() {
-  const saved = !lastWin(true) ? lastSessionData?.windows[0] : null;
+  const saved = !lastWin(true) ? lastSessionData : null;
   createWindow();
-  if (!saved || !restoreWindow(saved)) newTab('');
+  if (!saved || !restoreSession(saved)) newTab('');
 }
 
 // A new private window always starts with an empty tab.

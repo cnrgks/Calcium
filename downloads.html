@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-my7bBZPD7iMH2T+rAxoUb875AwwujH7m5wltmMnzzN8='; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-K5JHKFlgSiqLLMMXbyGj605KWkjqBof5Ob7bJRT1o1g='; img-src data:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>İndirilenler</title>
 <style>
@@ -292,7 +292,16 @@ async function refresh() {
   if (!api) return render();
   if (loading) { again = true; return; }
   loading = true;
-  try { list = await api.call('downloads-list'); render(); }
+  try {
+    const previous = new Map(list.map(item => [item.id, item]));
+    list = (await api.call('downloads-list', 'summary')).map(item => {
+      const old = previous.get(item.id);
+      return old?.state === item.state ? { ...item, exists: old.exists, icon: old.icon } : item;
+    });
+    render();
+    list = await api.call('downloads-list');
+    render();
+  } catch (error) { console.warn('Downloads:', error.message); }
   finally { loading = false; if (again) { again = false; refresh(); } }
 }
 
