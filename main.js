@@ -3959,17 +3959,22 @@ function newWindow(incognito) {
   if (!incognito) return openNormalWindow();
   const owner=createWindow({ incognito });
   newTab('');
-  if(incognito){
-    const chrome=owner.ui.webContents;
-    chrome.once('did-finish-load',()=>{
-      inWin(owner,()=>{
-        if(owner.win.isFocused()&&isNewtab(activeTab()?.url)){
-          chrome.focus();
-          send('private-address-ready');
-        }
-      });
+  const chrome = owner.ui.webContents;
+  let loaded = false;
+  const focusAddress = () => {
+    if (!loaded || owner.win.isDestroyed() || !owner.win.isFocused()) return;
+    owner.win.removeListener('focus', focusAddress);
+    inWin(owner, () => {
+      if (!isNewtab(activeTab()?.url) || overlayOpen) return;
+      chrome.focus();
+      chrome.send('private-address-ready');
     });
-  }
+  };
+  owner.win.on('focus', focusAddress);
+  chrome.once('did-finish-load', () => {
+    loaded = true;
+    focusAddress();
+  });
 }
 
 // Extension background pages: electron-chrome-extensions adds a 'destroyed' listener per listened event

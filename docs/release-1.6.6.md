@@ -1,2 +1,3 @@
 - Grouped browsing history suggestions with identical titles and removed duplicate URLs.
 - Added expandable address variants and relative visit times in address and new tab search.
+- Fixed initial address bar focus when a private window opens after leaving fullscreen.
