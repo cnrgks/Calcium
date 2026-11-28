@@ -2414,7 +2414,7 @@ ipcMain.on('ui', (e, cmd, arg) => {
       if (r.items.length) openOmni(); else if (overlayKind === 'omni') closeOverlay(false);
       break;
     }
-    case 'address-focus': w.addressFocused = arg === true; break;
+    case 'address-focus-changed': w.addressFocused = arg === true; break;
     case 'omni-close': if (overlayKind === 'omni') closeOverlay(false); break;
     case 'newtab-query': if ((overlayKind === 'newtab' || overlayKind === 'address') && typeof arg === 'string') send('newtab-results', { q:arg, ...omniSuggest(arg) }); break;
     case 'newtab-submit': if ((overlayKind === 'newtab' || overlayKind === 'address') && typeof arg === 'string' && arg.trim()) {
