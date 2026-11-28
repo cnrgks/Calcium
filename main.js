@@ -2278,7 +2278,14 @@ function closeFind() {
 }
 
 // Suggestions come only from local browsing/search history; private windows never use normal history.
-function omniSuggest(text){return customShortcuts.browsingSuggestions(W.incognito?[]:history,W.incognito?(W.searchHistory||[]):searchHistory,text);}
+function omniSuggest(text) {
+  let currentUrl;
+  const typed = String(text || '').trim();
+  if (/^https?:\/\//i.test(typed)) {
+    try { currentUrl = new URL(typed).href; } catch {}
+  }
+  return customShortcuts.browsingSuggestions(W.incognito ? [] : history, W.incognito ? W.searchHistory || [] : searchHistory, text, currentUrl);
+}
 function reusableNewTab(){
  return [activeTab(),...tabs].find(tab=>tab&&!tab.homePlaceholder&&awakeTab(tab)&&isNewtab(tab.url));
 }

@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-GUZ7AHCPOs80k7UjH70AYB74S4lHLfvq08+Z0ssiPQI='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-L1nb1USwlYlycZ0FZQBhkXqaG0fk+QMtm3yqm+WNHgA='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>Calcium</title>
 <style>
@@ -144,6 +144,9 @@
   #newtabResults img, #newtabResults svg { width:18px; height:18px; flex:none; }
   #newtabResults .result-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #newtabResults small { display:block; color:var(--dim); overflow:hidden; text-overflow:ellipsis; }
+  #newtabResults [hidden], #sug [hidden] { display:none; }
+  .suggestion-age { margin-inline-start:auto; flex:none; color:var(--dim); font-size:12px; }
+  .suggestion-age[data-expand] { cursor:pointer; }
   #vtabs { flex:0 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 6px 8px; display:flex; flex-direction:column; gap:2px; scrollbar-width:thin; }
   body.vert .tab { width:auto; min-width:0; height:36px; flex:none; border-radius:8px; padding:0 4px 0 10px; gap:10px; }
   body.vert .tab::before, body.vert .tab::after, body.vert .tab .c1, body.vert .tab .c2 { display:none !important; }
@@ -512,9 +515,50 @@ function drawSuggestionIcon(icon, item, typed = false) {
     img.src = item.favicon; site.replaceChildren(img);
   }
 }
+function suggestionRows(items) {
+  return items.flatMap(item => [item, ...(item.variants || []).map(variant => ({...variant, parentUrl:item.url}))]);
+}
+function toggleSuggestionGroup(container, url, open = true) {
+  for (const row of container.children) {
+    if (row.dataset.parentUrl === url) row.hidden = !open;
+    if (row.dataset.url === url && row.hasAttribute('aria-expanded')) row.setAttribute('aria-expanded', String(open));
+  }
+}
+function addSuggestionAge(container, row, item) {
+  row.dataset.url = item.url || '';
+  row.dataset.parentUrl = item.parentUrl || '';
+  row.hidden = !!item.parentUrl;
+  row.removeAttribute('aria-expanded');
+  row.querySelector('.suggestion-age')?.remove();
+  if (!item.t && !item.variants?.length) return;
+  const age = document.createElement('span');
+  age.className = 'suggestion-age';
+  if (item.t) {
+    const minutes = Math.max(0, Math.floor((Date.now() - item.t) / 60000));
+    const [count, unit] = minutes < 60 ? [minutes,'minute'] : minutes < 1440 ? [Math.floor(minutes/60),'hour'] : [Math.floor(minutes/1440),'day'];
+    age.textContent = new Intl.RelativeTimeFormat(document.documentElement.lang || 'tr', {numeric:'auto'}).format(-count, unit);
+  }
+  if (item.variants?.length) {
+    row.setAttribute('aria-expanded','false');
+    age.dataset.expand = '';
+    age.textContent += ' ▾';
+    age.onclick = event => {
+      event.stopPropagation();
+      toggleSuggestionGroup(container, item.url, row.getAttribute('aria-expanded') !== 'true');
+    };
+  }
+  row.append(age);
+}
+function nextSuggestion(container, index, direction) {
+  const rows = [...container.children];
+  for (let offset = 1; offset <= rows.length; offset++) {
+    const next = (index + direction * offset + rows.length) % rows.length;
+    if (!rows[next].hidden) return next;
+  }
+  return index;
+}
 function drawSug(res) {
-  const q = typed.trim();
-  const rows = [{ typed: true, text: url.value.trim() }].concat(res.items.map((it) => ({ ...it })));
+  const rows = [{ typed: true, text: typed.trim() }, ...suggestionRows(res.items)];
   sugRows = rows; sugSel = 0;
   sug.replaceChildren(...rows.map((r, i) => {
     const el = document.createElement('div'); el.className = 'sr' + (i === 0 ? ' sel' : '');
@@ -536,6 +580,7 @@ function drawSug(res) {
     el.onmousedown = (e) => e.preventDefault();      // keep address bar focus
     el.onclick = (e) => { sugSel = i; go(e.ctrlKey || e.button === 1 ? 'tab' : null); };
     el.onmouseenter = () => selectSug(i, false);
+    addSuggestionAge(sug, el, r);
     return el;
   }));
   const o = omni.getBoundingClientRect();
@@ -545,6 +590,7 @@ function drawSug(res) {
 function selectSug(i, fill) {
   if (!sugRows.length) return;
   sugSel = (i + sugRows.length) % sugRows.length;
+  if (fill && sugRows[sugSel].variants?.length) toggleSuggestionGroup(sug, sugRows[sugSel].url);
   [...sug.children].forEach((el, k) => el.classList.toggle('sel', k === sugSel));
   if (fill) url.value = sugSel === 0 ? typed : sugRows[sugSel].value || prettyUrl(sugRows[sugSel].url);
 }
@@ -577,8 +623,8 @@ function expandTextInput(input,event){
 browserApi.onInputExpanded(data=>{const input=$('newtabPrompt').hidden?url:$('newtabQuery');input.value=data.value;input.focus();input.setSelectionRange(input.value.length,input.value.length);input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:data.value}));});
 url.addEventListener('keydown', (e) => {
   if(expandTextInput(url,e))return;
-  if (e.key === 'ArrowDown' && !sug.hidden) { e.preventDefault(); selectSug(sugSel + 1, true); }
-  else if (e.key === 'ArrowUp' && !sug.hidden) { e.preventDefault(); selectSug(sugSel - 1, true); }
+  if (e.key === 'ArrowDown' && !sug.hidden) { e.preventDefault(); selectSug(nextSuggestion(sug,sugSel,1), true); }
+  else if (e.key === 'ArrowUp' && !sug.hidden) { e.preventDefault(); selectSug(nextSuggestion(sug,sugSel,-1), true); }
   else if (e.key === 'Enter') {
     e.preventDefault();
     let v = url.value.trim();
@@ -1423,9 +1469,13 @@ browserApi.onMenuData((d) => { if (menu && menu.kind !== 'volume' && menu.kind !
 let promptRows = [], promptSelected = 0, promptTyped = '';
 function selectPromptResult(index, fill = false) {
   promptSelected = (index + promptRows.length) % Math.max(1,promptRows.length);
+  if (fill && promptRows[promptSelected]?.variants?.length) toggleSuggestionGroup($('newtabResults'), promptRows[promptSelected].url);
   [...$('newtabResults').children].forEach((el,i) => { el.classList.toggle('sel',i===promptSelected); el.setAttribute('aria-selected', String(i===promptSelected)); });
   if(promptRows.length)$('newtabQuery').setAttribute('aria-activedescendant','newtab-result-'+promptSelected);else $('newtabQuery').removeAttribute('aria-activedescendant');
-  if (fill) $('newtabQuery').value = promptSelected === 0 ? promptTyped : promptRows[promptSelected].value || prettyUrl(promptRows[promptSelected].url);
+  if (fill) {
+    $('newtabQuery').value = promptSelected === 0 ? promptTyped : promptRows[promptSelected].value || prettyUrl(promptRows[promptSelected].url);
+    $('newtabResults').children[promptSelected]?.scrollIntoView({block:'nearest'});
+  }
 }
 function submitPrompt() { const r=promptRows[promptSelected]; const value=r && (r.value||r.url) ? (r.value||r.url) : $('newtabQuery').value.trim(); if(value) send('newtab-submit',value); }
 let promptWasDelete=false;
@@ -1439,7 +1489,7 @@ $('newtabQuery').oninput = event => {
 };
 browserApi.onNewTabResults((r) => {
   if ($('newtabPrompt').hidden || r.q !== promptTyped) return;
-  promptRows = r.items.length ? [{title:promptTyped},...r.items] : []; promptSelected=0;
+  promptRows = r.items.length ? [{title:promptTyped},...suggestionRows(r.items)] : []; promptSelected=0;
   $('newtabQuery').setAttribute('aria-expanded',String(promptRows.length>0));
   const existing=new Map([...$('newtabResults').children].map(row=>[row.dataset.key,row]));
   $('newtabResults').replaceChildren(...promptRows.map((item,i)=>{
@@ -1450,7 +1500,7 @@ browserApi.onNewTabResults((r) => {
     }
     let label=row.querySelector('.result-label');if(!label){label=document.createElement('span');label.className='result-label';row.append(label);}label.textContent=item.title||item.url;
     if(item.url){const small=document.createElement('small');small.textContent=prettyUrl(item.url);label.append(small);}
-    row.append(icon,label);row.onmousedown=e=>e.preventDefault();row.onclick=()=>{promptSelected=i;submitPrompt()};row.onmouseenter=()=>selectPromptResult(i);return row;
+    row.append(icon,label);addSuggestionAge($('newtabResults'),row,item);row.onmousedown=e=>e.preventDefault();row.onclick=()=>{promptSelected=i;submitPrompt()};row.onmouseenter=()=>selectPromptResult(i);return row;
   }));selectPromptResult(0);
   const input=$('newtabQuery');if(r.inline&&!promptWasDelete&&input.selectionStart===promptTyped.length&&input.selectionEnd===promptTyped.length){input.value=r.inline;input.setSelectionRange(promptTyped.length,r.inline.length);}
 });
@@ -1472,7 +1522,7 @@ browserApi.onNewTabPrompt((d) => {
 });
 $('newtabPrompt').querySelector('form').onsubmit = (e) => { e.preventDefault(); submitPrompt(); };
 $('newtabPrompt').onmousedown = (e) => { if (e.target === $('newtabPrompt')) send('newtab-cancel'); };
-$('newtabQuery').onkeydown = (e) => { if(expandTextInput($('newtabQuery'),e))return; if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && promptRows.length) { e.preventDefault(); selectPromptResult(promptSelected+(e.key==='ArrowDown'?1:-1),true); } else if (e.key === 'Escape') { e.preventDefault(); send('newtab-cancel'); } };
+$('newtabQuery').onkeydown = (e) => { if(expandTextInput($('newtabQuery'),e))return; if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && promptRows.length) { e.preventDefault(); selectPromptResult(nextSuggestion($('newtabResults'),promptSelected,e.key==='ArrowDown'?1:-1),true); } else if (e.key === 'Escape') { e.preventDefault(); send('newtab-cancel'); } };
 browserApi.onMenuClosed((d) => {
   if(d.releaseSideFocus && $('side').contains(document.activeElement)) document.activeElement.blur();
   $('newtabPrompt').hidden = !d.resumeSearch;

@@ -36,15 +36,22 @@ function resolveInput(input,{siteCommands=[],textReplacements=[],searchUrl}={}){
  const url=/^(?:https?|file|about|data|view-source|chrome-extension|calcium|mondium|blob):/i.test(text)||/^localhost(?::\d+)?(?:\/|$)/i.test(text)||!/[\s]/.test(text)&&/^[^\s/]+\.[a-z]{2,}(?::\d+)?(?:\/.*)?$/i.test(text)||/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/.test(text);
  return url?{kind:'url',url:text}:{kind:'search',url:searchUrl+encodeURIComponent(text),query:text};
 }
-function browsingSuggestions(visits,searches,text){
+function browsingSuggestions(visits,searches,text,currentUrl){
  const q=String(text||'').trim().toLocaleLowerCase('tr');if(!q)return {items:[],inline:''};
- const words=q.split(/\s+/),seen=new Set(),items=[];
- for(const h of visits){
-  if(typeof h.url!=='string'||!/^https?:\/\//i.test(h.url)||seen.has(h.url))continue;
+ const words=q.split(/\s+/),seen=new Set(),groups=new Map(),candidates=[];
+ for(const h of [...visits].sort((a,b)=>(b.t||0)-(a.t||0))){
+  if(typeof h.url!=='string'||!/^https?:\/\//i.test(h.url)||seen.has(h.url)||h.url===currentUrl)continue;
   const label=h.url.replace(/^https?:\/\/(?:www\.)?/i,''),haystack=(h.url+' '+label+' '+(h.title||'')).toLocaleLowerCase('tr');
-  if(!words.every(w=>haystack.includes(w)))continue;
-  seen.add(h.url);items.push({url:h.url,title:h.title||label,favicon:h.favicon||null,kind:'history'});
+  const matches=words.every(w=>haystack.includes(w));
+  seen.add(h.url);
+  const item={url:h.url,title:h.title||label,favicon:h.favicon||null,kind:'history',t:h.t||0};
+  if(!h.title){if(matches)candidates.push({item,matches});continue;}
+  let group=groups.get(h.title);
+  if(!group){group={item,matches:false};groups.set(h.title,group);candidates.push(group);}
+  else (group.item.variants??=[]).push(item);
+  group.matches ||= matches;
  }
+ const items=candidates.filter(group=>group.matches).slice(0,8).map(group=>group.item);
  items.push(...suggestions(searches,text).items);items.splice(8);
  const prefix=!/\s/.test(String(text||''))&&items.find(h=>h.url&&h.url.replace(/^https?:\/\/(?:www\.)?/i,'').toLowerCase().startsWith(q));
  return {items,inline:prefix?prefix.url.replace(/^https?:\/\/(?:www\.)?/i,''):''};
