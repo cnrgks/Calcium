@@ -39,6 +39,18 @@ app.whenReady().then(async()=>{
    titleTab.title='localhost';const cancelled=titleContext.readTabTitle(titleTab);titleTab.titleRequest.abort();await cancelled;
    assert.equal(titleTab.title,'localhost','activation cancellation prevents stale title writes');
    assert(titleViews[1].isDestroyed(),'cancelled renderer is released');
+   const destroyed = titleContext.readTabTitle(titleTab);
+   const titleView = titleViews[2];
+   let closedOnTitle = false;
+   titleView.on('page-title-updated', (_event, title) => {
+     if (title !== 'Actual video title - YouTube') return;
+     closedOnTitle = true;
+     titleView.close({waitForBeforeUnload:false});
+   });
+   await destroyed;
+   assert(closedOnTitle, 'the renderer was closed while the title timer was pending');
+   assert.equal(titleTab.title, 'localhost', 'destroying the renderer cancels the pending title write');
+   assert.equal(titleTab.titleRequest, null, 'destroying the renderer releases the title request');
  } finally {server.close();}
  console.log('PASS: actual ECE registration callbacks='+callbacks+'; background preserved, explicit/foreground selection works.');
  for(const t of ctx.tabs)t.view.webContents.close();win.destroy();app.quit();

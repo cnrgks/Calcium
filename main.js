@@ -1423,12 +1423,22 @@ async function readTabTitle(tab) {
     await new Promise(resolve => {
       let stableTimer;
       const timer = setTimeout(finish, 20000);
-      function finish() { clearTimeout(timer); clearTimeout(stableTimer); controller.signal.removeEventListener('abort', finish); resolve(); }
+      function finish() {
+        clearTimeout(timer);
+        clearTimeout(stableTimer);
+        controller.signal.removeEventListener('abort', finish);
+        wc.removeListener('page-title-updated', titleChanged);
+        wc.removeListener('did-finish-load', titleChanged);
+        wc.removeListener('render-process-gone', finish);
+        wc.removeListener('destroyed', finish);
+        resolve();
+      }
       function titleChanged() {
         clearTimeout(stableTimer);
+        if (wc.isDestroyed()) return finish();
         if (!meaningfulTabTitle(wc.getTitle(), url)) return;
         stableTimer = setTimeout(() => {
-          if (!controller.signal.aborted && tab.url === url && tab.w.tabs.includes(tab) && (!tab.view || tab.pendingNavigation)) {
+          if (!wc.isDestroyed() && !controller.signal.aborted && tab.url === url && tab.w.tabs.includes(tab) && (!tab.view || tab.pendingNavigation)) {
             tab.title = wc.getTitle().replace(/\s+/g, ' ').trim().slice(0,300);
             if (windows.includes(tab.w)) inWin(tab.w, () => pushState());
           }
@@ -1439,6 +1449,7 @@ async function readTabTitle(tab) {
       wc.on('page-title-updated', titleChanged);
       wc.on('did-finish-load', titleChanged);
       wc.on('render-process-gone', finish);
+      wc.once('destroyed', finish);
       wc.loadURL(url).catch(finish);
     });
   } finally {
