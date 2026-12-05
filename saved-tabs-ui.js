@@ -41,7 +41,7 @@ function render(){
  for(const g of live){const node=button(g.name||g.tabs.length+' sekme',()=>{if(filter!==g.id){filter=g.id;render();}});node.dataset.groupId=g.id;$('nav').append(node);}
  [...$('nav').children].forEach((n,i)=>{const active=i===0?filter==='all':i===1?filter==='trash':live[i-3]?.id===filter;n.classList.toggle('on',active);if(active)n.setAttribute('aria-current','page');});
  $('groups').replaceChildren();const q=$('search').value.toLocaleLowerCase();
- const groups=(filter==='trash'?trash:live).filter(g=>filter==='all'||filter==='trash'||g.id===filter);
+ const groups=(filter==='trash'?trash:live).filter(g=>filter==='all'||filter==='trash'||g.id===filter).slice().sort((a,b)=>Number(b.starred)-Number(a.starred));
  for(const g of groups){const matches=g.name.toLocaleLowerCase().includes(q),items=g.tabs.filter(t=>matches||(t.title+' '+t.url).toLocaleLowerCase().includes(q));if(!items.length)continue;
   const card=el('article',undefined,'card'),head=el('div',undefined,'grouphead'),title=el('h2',`${g.locked?'▣ ':g.starred?'★ ':''}${g.name||g.tabs.length+' sekme'}`),date=el('span',new Date(g.created).toLocaleString(),'date');card.dataset.groupId=g.id;card.dataset.deleted=String(!!g.deleted);head.append(title,date);
   const edit=(action,value)=>run(()=>call('edit',{id:g.id,action,value}));
