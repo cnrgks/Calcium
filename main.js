@@ -2352,8 +2352,11 @@ ipcMain.on('ui', (e, cmd, arg) => {
     case 'navigate': if(typeof arg==='string'&&arg.trim())navigateInput(arg); break;
     case 'back': goBack(); break;
     case 'back-private': if(W.incognito)withActive(wc=>{
-      const nav=wc.navigationHistory;
-      if(nav.canGoBack())newTab(nav.getEntryAtIndex(nav.getActiveIndex()-1).url,true,activeId);
+      const history = wc.navigationHistory;
+      if (!history.canGoBack()) return;
+      const index = history.getActiveIndex() - 1;
+      const entries = history.getAllEntries().slice(0, index + 1);
+      newTab(entries[index].url, true, activeId, -1, false, {entries, index});
     }); break;
     case 'forward': goForward(); break;
     case 'reload': reloadActive(); break;
