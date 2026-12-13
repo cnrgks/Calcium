@@ -1609,9 +1609,20 @@ const getTab = (id) => tabs.find((t) => t.id === id) || (W?.homeTab?.id === id ?
 const activeTab = () => getTab(activeId);
 const liveTabView = tab => !!tab?.view && !tab.view.webContents.isDestroyed();
 const awakeTab = tab => liveTabView(tab) && !tab.pendingNavigation;
+// Automatic fallback must never cross a sleeping or pending tab.
+function adjacentAwakeTab(id, excluded) {
+  const index = tabs.findIndex(tab => tab.id === id);
+  if (index < 0) return;
+  return [tabs[index + 1], tabs[index - 1]].find(tab =>
+    awakeTab(tab) && !excluded?.has(tab.id));
+}
+function activateAfterTabChange(next, preserveSelection = false) {
+  if (next) activateTab(next.id, preserveSelection, true);
+  else showHomePlaceholder();
+}
 function showHomePlaceholder() {
   W.homeTab ||= {id:nextId++,w:W,view:null,url:newtabUrl(),title:'Yeni Sekme',homePlaceholder:true,lastActive:Date.now(),loading:false,blocked:0};
-  activateTab(W.homeTab.id);
+  activateTab(W.homeTab.id, false, true);
 }
 
 function selectedTabIds() {
@@ -1662,7 +1673,7 @@ function closeTabSelection(id, sleepPinned = true) {
     else closeTab(target);
   }
 }
-function activateTab(id, preserveSelection = false) {
+function activateTab(id, preserveSelection = false, preserveTabScroll = false) {
   dismissBackgroundTabNotice(W);
   if (!win) return;
   const tab = getTab(id);
@@ -1677,6 +1688,7 @@ function activateTab(id, preserveSelection = false) {
     if (findOpen) closeFind();
   }
   if (prev?.homePlaceholder && prev !== tab) { W.homeTab = null; destroyView(prev); }
+  W.preserveTabScroll = preserveTabScroll;
   activeId = id;
   if (tab.titleRequest) tab.titleRequest.abort();
   tab.lastActive = Date.now();
@@ -1944,6 +1956,7 @@ function closeTab(id) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   if (activeId === id && htmlFullscreen) leaveFullscreenForChrome();
+  const next = activeId === id ? adjacentAwakeTab(id) : null;
   rememberClosed(tabs[i], i);
   const [tab] = tabs.splice(i, 1);
   if (tab.titleRequest) tab.titleRequest.abort();
@@ -1952,8 +1965,7 @@ function closeTab(id) {
   if (activeId === id) {
     const remaining = (W.selectedTabIds || []).filter(id => tabs.some(t => t.id === id));
     activeId = null;
-    const next = tabs.find(t => remaining.includes(t.id) && awakeTab(t)) || tabs.slice(i).concat(tabs.slice(0,i).reverse()).find(awakeTab);
-    if (next) activateTab(next.id, remaining.length > 0); else showHomePlaceholder();
+    activateAfterTabChange(next, remaining.includes(next?.id));
   }
   else pushState();
 }
@@ -1961,10 +1973,7 @@ function closeTab(id) {
 function sleepTabSelection(ids) {
   const chosen = new Set(ids), group = tabs.filter(t => chosen.has(t.id));
   if (!group.some(liveTabView)) return;
-  if (chosen.has(activeId)) {
-    const next = tabs.find(t => !chosen.has(t.id) && awakeTab(t));
-    if (next) activateTab(next.id); else showHomePlaceholder();
-  }
+  if (chosen.has(activeId)) activateAfterTabChange(adjacentAwakeTab(activeId, chosen));
   for (const tab of group) sleepTab(tab.id);
   // Sleeping tabs should not retain the sidebar's selection/keyboard focus.
   W.selectedTabIds = activeTab()?.homePlaceholder || activeId == null ? [] : [activeId];
@@ -1980,10 +1989,7 @@ function sleepTab(id) {
   const tab = allTabs().find((t) => t.id === Number(id));
   if (!tab || !tab.view) return false;
   useWin(tab.w);
-  if (activeId === tab.id) {
-    const next = tabs.find((t) => t !== tab && awakeTab(t));
-    if (next) activateTab(next.id); else showHomePlaceholder();
-  }
+  if (activeId === tab.id) activateAfterTabChange(adjacentAwakeTab(tab.id));
   if (tab.titleRequest) tab.titleRequest.abort();
   if (!tab.pendingNavigation) tab.url = tab.view.webContents.getURL() || tab.url;
   tab.savedNavigation = captureNavigation(tab);
@@ -2214,6 +2220,7 @@ function pushState() {
       iconColor: x.iconColor || null, sleeping: !x.view || !!x.pendingNavigation, audible: x.audible, pinned: !!x.pinned, muted: !!x.muted, volume: x.volume ?? 100
     })),
     activeId,
+    preserveTabScroll: !!W.preserveTabScroll,
     selectedTabIds: selectedTabIds(),
     tabSelectionMode: !!W.tabSelectionMode,
     activeWcId: wc ? wc.id : -1,

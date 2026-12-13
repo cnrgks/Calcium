@@ -27,11 +27,12 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async fn=>{for(let i=0;i<
  api.openSide();api.closeOverlay(false);dead.close();
  await pause(300);assert(dead.isDestroyed());assert(!w.tabs.includes(victim),'native close removes stale logical tab');assert.equal(victim.view,null);api.layout();assert(w.tabs.some(t=>t.view&&!t.view.webContents.isDestroyed()),'a live tab remains');
  const sleeping=api.newTab('about:blank',true,null,-1,true);assert(api.sleepTab(sleeping.id));assert(w.tabs.includes(sleeping),'intentional sleep preserves logical tab');assert.equal(sleeping.view,null);api.activateTab(sleeping.id);assert(sleeping.view&&!sleeping.view.webContents.isDestroyed(),'sleeping tab wakes with fresh view');
- // Closing skips even the nearest sleeping tab in favor of an existing awake page.
+ // A dormant neighbour separates the closing tab from an awake page.
  const dormant=api.newTab('https://example.invalid/asleep',true);
  const closing=api.newTab('about:blank');api.closeTab(closing.id);
  assert.notEqual(api.activeTab(),dormant);assert.equal(dormant.view,null);
- assert(!api.activeTab().homePlaceholder,'an awake tab wins over the home placeholder');
+ assert(api.activeTab().homePlaceholder,'closing must not jump over a sleeping neighbour');
+ assert(sleeping.view && !sleeping.view.webContents.isDestroyed(),'distant awake page stays open in the background');
  const count=w.tabs.length;
  api.sleepTabSelection(w.tabs.map(t=>t.id));
  assert.equal(w.tabs.length,count,'sleep all does not create a sidebar tab');

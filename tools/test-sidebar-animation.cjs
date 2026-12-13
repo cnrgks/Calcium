@@ -4,7 +4,7 @@ const profile=process.env.CALCIUM_PROFILE;if(!profile)throw Error('Use run-elect
 process.env.CALCIUM_TEST_MODE='1';process.env.CALCIUM_TEST_DISPLAY='0';app.disableHardwareAcceleration();
 fs.writeFileSync(path.join(profile,'ayarlar.json'),JSON.stringify({firstRunDone:true,language:'tr',verticalTabs:true,verticalAutoHide:true}));
 const entry=path.resolve(__dirname,'..','main.js'),m=new Module(entry,module);m.filename=entry;m.paths=Module._nodeModulePaths(path.dirname(entry));
-m._compile(fs.readFileSync(entry,'utf8')+'\nmodule.exports.test={ready:mainBlockReady,windows:()=>windows,openSide,closeOverlay,newTab,activeTab,layout,openOverlay,sleepTabSelection,selectTab,handleShortcut,closeTab};',entry);
+m._compile(fs.readFileSync(entry,'utf8')+'\nmodule.exports.test={ready:mainBlockReady,windows:()=>windows,openSide,closeOverlay,newTab,activeTab,layout,openOverlay,sleepTabSelection,selectTab,handleShortcut,closeTab,sleepTab};',entry);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const until=async fn=>{for(let i=0;i<100;i++){if(await fn())return;await pause(50);}throw Error('Sidebar animation timeout');};
 (async()=>{
@@ -109,5 +109,43 @@ const until=async fn=>{for(let i=0;i<100;i++){if(await fn())return;await pause(5
  assert(!w.tabSelectionMode,'closing the drawer clears selection');
  assert.deepEqual(w.selectedTabIds,[current.id]);
  } finally {screen.getCursorScreenPoint=cursor;}
- console.log('PASS: sleeping a tab releases sidebar focus and preserves normal cursor-based dismissal timing.');app.exit(0);
+ console.log('PASS: sleeping a tab releases sidebar focus and preserves normal cursor-based dismissal timing.');
+ // Keep sleeping neighbours on both sides, with live tabs further away.
+ const middle=w.tabs.slice(12,17);
+ const [farLeft,left,center,right,farRight]=middle;
+ const select=t=>api.selectTab({id:t.id});
+ select(farLeft);select(farRight);select(center);
+ await until(()=>chrome.executeJavaScript('state.activeId==='+center.id));
+ const top=()=>chrome.executeJavaScript('document.querySelector("#vtabs").scrollTop');
+ const position=async()=>{
+  await pause(120);
+  const offset=await chrome.executeJavaScript('document.querySelector("#vtabs").scrollTop=300');
+  assert.equal(await top(),offset);
+  return offset;
+ };
+ const check=async(expected,offset,action)=>{
+  await pause(300);
+  assert.equal(await top(),offset,action+' should preserve the list position');
+  if(expected)assert.equal(api.activeTab()?.id,expected.id,action+' should use immediate neighbour');
+  else assert(api.activeTab()?.homePlaceholder,action+' should use the blank page');
+ };
+ let offset=await position();
+ api.sleepTabSelection([center.id]);
+ await check(null,offset,'sleep between sleeping tabs');
+ assert(!left.view&&!right.view&&farLeft.view&&farRight.view);
+ select(left);select(right);select(center);
+ offset=await position();
+ api.sleepTab(center.id);await check(right,offset,'sleep with two awake neighbours');
+ select(center);offset=await position();
+ api.sleepTabSelection([center.id,right.id]);await check(left,offset,'sleep selection');
+ select(center);offset=await position();
+ api.closeTab(center.id);await check(left,offset,'close with only left awake');
+ select(right);offset=await position();
+ api.closeTab(right.id);await check(farRight,offset,'close with both awake');
+ const isolated=api.newTab('about:blank',false,null,22);
+ offset=await position();
+ api.closeTab(isolated.id);await check(null,offset,'close between sleeping tabs');
+ select(w.tabs[0]);await until(async()=>await top()<100);
+ console.log('PASS: adjacent fallback, blank page, stable scroll and manual selection.');
+ app.exit(0);
 })().catch(error=>{console.error(error);app.exit(1)});

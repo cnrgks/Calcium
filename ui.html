@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-S0sBIai/pzKgfo08De/KJwDDw14xc4RUPdeWf4WHhsQ='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-fxKNRVCNIzIPpkHFDphjv0SBchpIKUcyiqGTKZSTzvI='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>Calcium</title>
 <style>
@@ -147,7 +147,7 @@
   #newtabResults [hidden], #sug [hidden] { display:none; }
   .suggestion-age { margin-inline-start:auto; flex:none; color:var(--dim); font-size:12px; }
   .suggestion-age[data-expand] { cursor:pointer; }
-  #vtabs { flex:0 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 6px 8px; display:flex; flex-direction:column; gap:2px; scrollbar-width:thin; }
+  #vtabs { overflow-anchor:none; flex:0 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 6px 8px; display:flex; flex-direction:column; gap:2px; scrollbar-width:thin; }
   body.vert .tab { width:auto; min-width:0; height:36px; flex:none; border-radius:8px; padding:0 4px 0 10px; gap:10px; }
   body.vert .tab::before, body.vert .tab::after, body.vert .tab .c1, body.vert .tab .c2 { display:none !important; }
   body.vert .tab:hover:not(.on) { background:var(--tab-hover); }
@@ -925,11 +925,12 @@ function render(s) {
     const tabRemoved = s.vertical && previousState?.tabs.some(tab => !ids.has(tab.id));
     reconcileTabs($('pinnedtabs'),s.vertical?visibleTabs.filter(t=>t.pinned):[],s);
     reconcileTabs(tabsEl,visibleTabs.filter(t=>!s.vertical||!t.pinned),s);
-    if (s.vertical && !tabRemoved && previousState?.activeId !== s.activeId) { const on = tabsEl.querySelector('.tab.on'); if (on) { const y = on.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop; if (y < list.scrollTop) list.scrollTop = y; else if (y + on.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = y + on.offsetHeight - list.clientHeight; } }
+    const preserveScroll = tabRemoved || (s.vertical && s.preserveTabScroll && previousState?.activeId !== s.activeId);
+    if (s.vertical && !preserveScroll && previousState?.activeId !== s.activeId) { const on = tabsEl.querySelector('.tab.on'); if (on) { const y = on.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop; if (y < list.scrollTop) list.scrollTop = y; else if (y + on.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = y + on.offsetHeight - list.clientHeight; } }
     if (drag) { const el = document.querySelector(`.tab[data-id="${drag.id}"]`); if (el) drag.el = el; }
     fitTabs();
     fitPinnedArea();
-    if(tabRemoved){list.scrollTop=scrollTop;pinned.scrollTop=pinnedScrollTop;}
+    if(preserveScroll){list.scrollTop=scrollTop;pinned.scrollTop=pinnedScrollTop;}
   }
   $('back').disabled = !s.canBack;
   $('savedTabs').hidden = !s.savedTabsEnabled;
