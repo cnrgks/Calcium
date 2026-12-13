@@ -3,6 +3,7 @@ const fs=require('fs'),path=require('path'),os=require('os'),assert=require('ass
 const {parseTrackerDomains,createCalciumProtection,cleanTrackingUrl}=require('../calcium-protection');
 const {siteOfHost}=require('../site-data');
 (async()=>{
+ for(const url of ['https://site.test/?utm_source=x&__cf_chl_tk=a%20b','https://site.test/cdn-cgi/challenge-platform/a?gclid=x','https://challenges.cloudflare.com/turnstile/v0/api.js?utm_source=x'])assert.strictEqual(cleanTrackingUrl(url),url);
  const parsed=parseTrackerDomains('||tracker.test^$third-party\n@@||safe.tracker.test^\n||conditional.test^$third-party,domain=~site.test\n||path.test/path^\n! comment');
  assert(parsed.deny.has('tracker.test'));assert(!parsed.deny.has('conditional.test'));assert(!parsed.deny.has('path.test'));
  assert.equal(siteOfHost('login.example.co.uk'),'example.co.uk');assert.notEqual(siteOfHost('alice.github.io'),siteOfHost('bob.github.io'));

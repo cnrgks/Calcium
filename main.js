@@ -570,6 +570,12 @@ ipcMain.handle('saved-tabs',(e,cmd,arg={})=>{
  if(cmd==='trash-tab'){const group=store.data.groups.find(g=>g.id===arg.id&&!g.deleted);if(!group?.tabs.some(t=>t.id===arg.tabId))throw Error('Sekme bulunamadı.');store.consume(group.id,[arg.tabId],typeof arg.batch==='string'&&arg.batch.length<=80?e.sender.id+':'+arg.batch:undefined);return {ok:true};}
  if(cmd==='split-tab'){store.splitTab(arg.id,arg.tabId);return {ok:true};}
  if(cmd==='merge-groups'){store.mergeGroups(arg.id,arg.targetId);return {ok:true};}
+ if(cmd==='copy-link'){
+  const tab=store.data.groups.find(g=>g.id===arg.id)?.tabs.find(t=>t.id===arg.tabId);
+  if(!tab)throw Error('Sekme bulunamadı.');
+  clipboard.writeText(tab.url);
+  return {ok:true};
+ }
  if(cmd==='move-group'){store.moveGroup(arg.id,arg.beforeId);return {ok:true};}
  if(cmd==='move-tab'){store.moveTab(arg.id,arg.tabId,arg.targetId,arg.beforeId);return {ok:true};}
  if(cmd==='move-tabs'){store.moveTabs(arg.items,arg.targetId,arg.beforeId);return {ok:true};}
@@ -914,7 +920,6 @@ function setupSession(ses = mainSes, incognito = false) {
     origin=normalizedOrigin(origin);if(!origin)return false;
     if(!Object.hasOwn(PERM_TEXT,permission))return false;
     const k = known(origin + '|' + permission);
-    if(k===true&&['media','display-capture'].includes(permission)){const tab=byWcId.get(_wc?.id);if(tab)tab.mediaPermission=true;}
     if (k !== undefined) return k;
     return false;
   });
@@ -1245,6 +1250,8 @@ function createView(tab) {
   on('audio-state-changed', (e) => {
     if (tab.audible && !e.audible) tab.lastActive = Date.now();
     tab.audible = e.audible;
+    // A player can attach a shadow tree long after the host was inserted.
+    if (e.audible && (tab.volume ?? 100) !== 100) applyVolume(wc, null, tab.volume);
     schedulePush();
   });
   on('dom-ready', () => applyHoverZoom(wc));
@@ -1252,7 +1259,7 @@ function createView(tab) {
   on('did-frame-finish-load', (_e, isMain, pid, rid) => {
     if(!isMain){
       const frame=webFrameMain.fromId(pid,rid);
-      if(frame&&/^(https?:|about:)/.test(frame.url)){
+      if(frame&&!isVerificationFrame(frame.url)&&/^(https?:|about:)/.test(frame.url)){
         const install=require('./overlay-scrollbar').installOverlayScrollbars.toString();
         frame.executeJavaScript(`(${install})(css=>{const sheet=new CSSStyleSheet();sheet.replaceSync(css);document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];})`).catch(()=>{});
       }
@@ -1816,14 +1823,21 @@ function toggleMute(id) {
 const VOLUME_STEPS = [0, 25, 50, 75, 100, 150, 200, 300, 400, 600];   // tab context menu
 const VOLUME_MAX = 600;
 let VOLUME_JS = null;
+// Leave third-party verification UI untouched by optional page enhancements.
+function isVerificationFrame(url) {
+  try {
+    const u=new URL(url);
+    return u.hostname==='challenges.cloudflare.com'||u.pathname.startsWith('/cdn-cgi/challenge-platform/');
+  } catch { return false; }
+}
 function applyVolume(wc, frame, pct) {
   if (!wc || wc.isDestroyed() || !/^https?:/i.test(wc.getURL())) return;
   if (!VOLUME_JS) VOLUME_JS = fs.readFileSync(path.join(__dirname, 'volume.js'), 'utf8');   // read on first use
   const code = `{ const GAIN = ${pct / 100};\n${VOLUME_JS}\n}`;   // block scope: avoids "already defined" errors when run again
-  if (frame) { frame.executeJavaScript(code, true).catch(() => {}); return; }
+  if (frame) { if(isVerificationFrame(frame.url))return; frame.executeJavaScript(code, true).catch(() => {}); return; }
   wc.executeJavaScriptInIsolatedWorld(1013, [{ code }], true).catch(() => {});
   for (const f of wc.mainFrame ? wc.mainFrame.framesInSubtree : []) {
-    if (f !== wc.mainFrame && /^(https?:|about:blank|about:srcdoc)/i.test(f.url)) f.executeJavaScript(code, true).catch(() => {});
+    if (f !== wc.mainFrame && !isVerificationFrame(f.url) && /^(https?:|about:blank|about:srcdoc)/i.test(f.url)) f.executeJavaScript(code, true).catch(() => {});
   }
 }
 // ---------------------------------------------------------------- Image zoom (built-in, Imagus-like)
@@ -1835,7 +1849,7 @@ function applyHoverZoom(wc, on = settings.hoverZoom, frame = null) {
   if (!ZOOM_JS) ZOOM_JS = localizeSrc(fs.readFileSync(path.join(__dirname, 'hoverzoom.js'), 'utf8'));
   const code = ZOOM_JS + "\nwindow[Symbol.for('calcium.zoom')]?.configure("+ (on === true) +","+ (settings.hoverZoomBackgrounds === true) +");";
   const install = target => {
-    if (!target || !/^(https?:|about:blank|about:srcdoc)/i.test(target.url || wc.getURL())) return;
+    if (!target || isVerificationFrame(target.url) || !/^(https?:|about:blank|about:srcdoc)/i.test(target.url || wc.getURL())) return;
     // WebFrameMain has no isolated-world execution API. No privileged bridge is exposed here.
     target.executeJavaScript(code).catch(() => {});
   };
@@ -2001,7 +2015,7 @@ function sleepIdleTabs(force = false, memory) {
     const wc=t.view?.webContents;
     let captured=false;try{captured=!!wc?.isBeingCaptured();}catch{}
     const audible=wc?.isCurrentlyAudible?.()??t.audible;
-    return {tab:t,live:!!wc,active:t.id===(t.w===W?activeId:t.w.activeId),pending:t.pendingNavigation,loading:t.loading,audible,
+    return {tab:t,live:!!wc,active:t.id===(t.w===W?activeId:t.w.activeId),pending:t.pendingNavigation,loading:wc?.isLoadingMainFrame?.()??t.loading,audible,
       lastActive:t.lastActive,protected:!!(t.formDirty||t.mediaPermission||captured||tabSleepExcluded(t)||downloads.some(d=>d.tabId===t.id&&d.state==='progressing'))};
   });
   const plan=chooseSleepTabs(list,{timeoutMs:settings.sleepMinutes*60000,pressure,force:force===true});
@@ -3253,7 +3267,8 @@ function showTabMenu(arg) {
       if(activeId!==t.id)activateTab(t.id);
       sleepTabSelection(tabs.filter(tab=>tab!==t).map(tab=>tab.id));
     } },
-    { label: multiple ? 'Seçili sekmeleri çoğalt' : 'Kopyala', click: () => group.forEach(x => newTab(x.url, false, x.id)) },
+    { label: 'Bağlantıyı kopyala', enabled: /^https?:/i.test(t.url), click: () => clipboard.writeText(t.url) },
+    { label: multiple ? 'Seçili sekmeleri çoğalt' : 'Sekmeyi çoğalt', click: () => group.forEach(x => newTab(x.url, false, x.id)) },
     { label: multiple ? (t.pinned ? 'Seçili sekmelerin sabitlemesini kaldır' : 'Seçili sekmeleri sabitle') : (t.pinned ? 'Sabitlemeyi kaldır' : 'Sabitle'), click: () => { const pinned = !t.pinned; group.forEach(x => { if (!!x.pinned !== pinned) togglePin(x.id); }); } },
     ...(settings.tabAudio ? [{ label: multiple ? (t.muted ? 'Seçili sekmelerin sesini aç' : 'Seçili sekmelerin sesini kapat') : (t.muted ? 'Sitenin sesini aç' : 'Sitenin sesini kapat'), click: () => { const muted = !t.muted; group.forEach(x => { if (!!x.muted !== muted) toggleMute(x.id); }); } }] : []),
     { label: settings.verticalTabs ? 'Yatay sekmelere geç' : 'Dikey sekmelere geç', click: () => setVerticalTabs(!settings.verticalTabs) },
@@ -3302,6 +3317,14 @@ function showContextMenu(wc, p) {
     items.push({ label: 'Denetimleri göster', type: 'checkbox', checked: !!f.isControlsVisible, click: () => mediaToggle(wc, p.frame, p.x, p.y, 'controls') });
     if (p.srcURL && /^https?:/i.test(p.srcURL)) items.push({ label: p.mediaType === 'video' ? 'Videoyu farklı kaydet...' : 'Sesi farklı kaydet...', click: () => wc.downloadURL(p.srcURL) });
   } else if (!p.linkURL && p.mediaType !== 'image') {
+    const address=wc.getURL();
+    if(/^https?:/i.test(address)){
+      items.push({label:'Bağlantıyı kopyala',click:()=>clipboard.writeText(address)});
+      if(!W.incognito && byWcId.has(wc.id))items.push({
+        label:'Varsayılan tarayıcıda aç',
+        click:()=>shell.openExternal(address).catch(error=>console.warn('Tarayıcı açılamadı',error.message))
+      });
+    }
     const nav = wc.navigationHistory;
     items.push({ label: 'Geri', enabled: nav ? nav.canGoBack() : wc.canGoBack(), click: goBack });
     items.push({ label: 'İleri', enabled: nav ? nav.canGoForward() : wc.canGoForward(), click: goForward });

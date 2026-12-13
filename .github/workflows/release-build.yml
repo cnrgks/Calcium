@@ -60,6 +60,19 @@ jobs:
         if: matrix.platform == 'win'
         timeout-minutes: 5
         run: node tools/test-packaged.cjs dist/win-unpacked/Calcium.exe
+      - name: Install the release package and test the installed application
+        if: matrix.platform == 'win'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $setup = Resolve-Path "dist/Calcium-Setup-$version.exe"
+          $target = Join-Path $env:RUNNER_TEMP 'CalciumInstalled'
+          $process = Start-Process -FilePath $setup.Path -ArgumentList "/S /D=$target" -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          $exe = Join-Path $target 'Calcium.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw 'Installed executable missing' }
+          node tools/test-packaged.cjs $exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Calcium-${{ matrix.platform }}-${{ matrix.arch }}

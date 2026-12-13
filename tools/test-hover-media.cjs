@@ -43,5 +43,19 @@ app.whenReady().then(async()=>{
    return [disabled,temporaryOn,disabledAgain,enabled,temporaryOff,enabledAgain];
  })()`);
  assert.deepStrictEqual(controls,[false,true,false,true,false,true],'holding Ctrl temporarily inverts both preview modes');
+ // Exercise the same isolated world and real Web Audio graph used by tabs.
+ const volume=fs.readFileSync(path.join(__dirname,'..','volume.js'),'utf8');
+ const isolated=code=>win.webContents.executeJavaScriptInIsolatedWorld(1013,[{code}],true);
+ await win.webContents.executeJavaScript("const player=document.createElement('audio');player.srcObject=new MediaStream();document.body.append(player);void 0");
+ for(const gain of [2,0,1,3]){
+  await isolated('{const GAIN='+gain+';'+volume+'}');
+  const values=await isolated(`(async()=>{
+   const state=window[Symbol.for('calcium.volume')];
+   for(let i=0;i<50&&!state.count;i++)await new Promise(r=>setTimeout(r,20));
+   return [state.count,state.gain?.gain.value,state.ctx?.state];
+  })()`);
+  assert.deepEqual(values,[1,gain,'running']);
+ }
+ console.log('PASS: isolated Web Audio gain, zero and reset');
  win.destroy();console.log('PASS: panel scrollbar animation and nested hover image discovery');app.quit();
 }).catch(e=>{console.error(e);app.exit(1)});

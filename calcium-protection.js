@@ -18,7 +18,10 @@ function matches(set,host){for(let h=host;h.includes('.');h=h.slice(h.indexOf('.
 const siteOf=h=>getDomain(h,{allowPrivateDomains:true})||h;
 function cleanTrackingUrl(raw){
  try{const u=new URL(raw);if(!/^https?:$/.test(u.protocol))return raw;
-  const keys=[...u.searchParams.keys()];if(keys.some(k=>/^(x-amz-signature|x-goog-signature|signature|sig|hmac|oauth_signature)$/i.test(k)))return raw;
+  // Preserve challenge URLs byte for byte, including the original encoding.
+  const keys=[...u.searchParams.keys()];
+  if(u.hostname==='challenges.cloudflare.com'||u.pathname.startsWith('/cdn-cgi/challenge-platform/')||keys.some(k=>/^__cf_chl_/i.test(k)))return raw;
+  if(keys.some(k=>/^(x-amz-signature|x-goog-signature|signature|sig|hmac|oauth_signature)$/i.test(k)))return raw;
   let changed=false;for(const k of keys)if(/^(utm_(source|medium|campaign|term|content|id|source_platform|creative_format|marketing_tactic)|fbclid|gclid|dclid|msclkid|gbraid|wbraid|mc_cid|mc_eid)$/i.test(k)){u.searchParams.delete(k);changed=true;}
   return changed?u.href:raw;
  }catch{return raw;}

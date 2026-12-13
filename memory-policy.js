@@ -6,6 +6,7 @@ function chooseSleepTabs(tabs,{now=Date.now(),timeoutMs=600000,pressure=false,fo
  if(force||!pressure)return candidates;
  // Release gradually; keep at least three loaded pages and revisit on the next tick.
  const budget=Math.min(3,Math.max(0,tabs.filter(t=>t.live).length-3));
- return candidates.slice(0,budget);
+ // The pressure budget limits early eviction only. Normal deadlines still apply.
+ return candidates.filter((tab,index)=>index<budget||now-tab.lastActive>=timeoutMs);
 }
 module.exports={memoryPressure,chooseSleepTabs};

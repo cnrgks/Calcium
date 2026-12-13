@@ -24,7 +24,7 @@ console.log('PASS: overlay siblings, bounded ancestors, GIF, CSS background, laz
  const media=new Media('blob:https://example.com/audio');
  const root={querySelectorAll(){scans++;return [media];},addEventListener(n,fn){events.set(n,fn);}};
  const gain={gain:{value:1},connect(){},disconnect(){}};
- class AudioContext {constructor(){this.state='suspended';this.destination={};}createGain(){return gain;}createDynamicsCompressor(){return {threshold:{},knee:{},ratio:{},attack:{},release:{},connect(){}};}createMediaElementSource(el){if(el.conflict)throw Object.assign(new Error(),{name:'InvalidStateError'});connections++;return {connect(){}};}resume(){this.state='running';return Promise.resolve();}}
+ class AudioContext {constructor(){this.state='suspended';this.destination={};}createGain(){return gain;}createWaveShaper(){return {connect(){}};}createMediaElementSource(el){if(el.conflict)throw Object.assign(new Error(),{name:'InvalidStateError'});connections++;return {connect(){}};}resume(){this.state='running';return Promise.resolve();}}
  const c={window:{},Symbol,URL,location:{href:'https://example.com/',origin:'https://example.com'},HTMLMediaElement:Media,AudioContext,MutationObserver:class{constructor(fn){this.fn=fn;observers.push(this);}observe(){}},queueMicrotask,console:{warn(){warnings++;}},document:root};vm.createContext(c);
  const apply=value=>vm.runInContext('{const GAIN='+value+';'+read('volume.js')+'}',c);
  apply(2);assert.equal(connections,1);assert.equal(gain.gain.value,2);const baseline=scans;
@@ -33,6 +33,19 @@ console.log('PASS: overlay siblings, bounded ancestors, GIF, CSS background, laz
  apply(2);const conflict=new Media('blob:https://example.com/conflict');conflict.conflict=true;events.get('playing')({target:conflict});events.get('playing')({target:conflict});assert.equal(warnings,1,'conflicting player is reported once');
  const delayed=new Media();events.get('play')({target:delayed});delayed.currentSrc='blob:https://example.com/late';events.get('loadedmetadata')({target:delayed});assert.equal(connections,3);
  const inside=new Media('blob:https://example.com/shadow');media.shadowRoot={querySelectorAll:()=>[inside],addEventListener(){}};apply(3);assert.equal(connections,4);assert.equal(gain.gain.value,3);
+ const state=c.window[Symbol.for('calcium.volume')];
+ const curve=state.limit.curve;
+ assert.equal(curve[2048],0);assert.equal(curve[3072],.5);assert.equal(curve[1024],-.5);
+ assert(curve[4096]<1&&curve[4096]>.8&&curve[0]===-curve[4096]);
+ const blocked=new Media('blob:https://example.com/blocked');
+ state.ctx.state='suspended';state.ctx.resume=()=>Promise.reject(new Error('gesture required'));
+ events.get('playing')({target:blocked});assert.equal(connections,4,'suspended graph must not silence the player');
+ state.ctx.resume=()=>{state.ctx.state='running';return Promise.resolve();};
+ root.querySelectorAll=()=>[media,blocked];
+ events.get('pointerdown')();state.ctx.onstatechange();assert.equal(connections,5);
+ events.get('playing')({target:new Media('https://cdn.example.net/audio.mp3')});assert.equal(connections,5);
+ const cors=new Media('https://cdn.example.net/audio.mp3');cors.crossOrigin='anonymous';
+ events.get('playing')({target:cors});assert.equal(connections,6);
  console.log('PASS: audio gain including zero/reset, incremental discovery, delayed sources, conflict reporting, shadow media, no duplicate routing');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 // Frame installation uses the actual WebFrameMain API and removes scripts in all frames.
@@ -41,7 +54,7 @@ console.log('PASS: overlay siblings, bounded ancestors, GIF, CSS background, laz
  const child={url:'https://embedded.example/',executeJavaScript:code=>{sent.push(['child',code]);return Promise.resolve();}};
  const blank={url:'about:srcdoc',executeJavaScript:code=>{sent.push(['blank',code]);return Promise.resolve();}};
  const wc={isDestroyed:()=>false,getURL:()=> 'https://example.com/',mainFrame:{framesInSubtree:[child,blank]},executeJavaScriptInIsolatedWorld:(id,scripts)=>{sent.push(['main',scripts[0].code]);return Promise.resolve();}};
- const ctx={ZOOM_JS:'INSTALL',settings:{hoverZoom:true}};vm.createContext(ctx);vm.runInContext(main.slice(main.indexOf('function applyHoverZoom('),main.indexOf('function setFeature(')),ctx);
- ctx.applyHoverZoom(wc);assert.deepEqual(sent.map(x=>x[0]),['main','child','blank']);assert(sent.every(x=>x[1].startsWith('INSTALL')&&x[1].includes('configure(true,false)')));sent.length=0;ctx.applyHoverZoom(wc,false);assert.equal(sent.length,3);assert(sent.every(x=>x[1].startsWith('INSTALL')&&x[1].includes('configure(false,false)')));
+ const ctx={URL,ZOOM_JS:'INSTALL',settings:{hoverZoom:true}};vm.createContext(ctx);vm.runInContext(main.slice(main.indexOf('function isVerificationFrame('),main.indexOf('function applyVolume('))+main.slice(main.indexOf('function applyHoverZoom('),main.indexOf('function setFeature(')),ctx);
+ ctx.applyHoverZoom(wc,true,{...child,url:'https://challenges.cloudflare.com/turnstile/'});assert.equal(sent.length,0);ctx.applyHoverZoom(wc);assert.deepEqual(sent.map(x=>x[0]),['main','child','blank']);assert(sent.every(x=>x[1].startsWith('INSTALL')&&x[1].includes('configure(true,false)')));sent.length=0;ctx.applyHoverZoom(wc,false);assert.equal(sent.length,3);assert(sent.every(x=>x[1].startsWith('INSTALL')&&x[1].includes('configure(false,false)')));
  console.log('PASS: main/cross-origin/srcdoc frame installation with either default preview mode');
 }

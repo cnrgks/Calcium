@@ -194,7 +194,8 @@
   const host = document.createElement('div');
   host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:none';
   const root = host.attachShadow({ mode: 'closed' });
-  root.innerHTML = `<style>
+  const style = document.createElement("style");
+  style.textContent = `
     .box { position:fixed; background:#fff; border-radius:4px; box-shadow:0 4px 18px rgba(0,0,0,.45); overflow:hidden; display:none; }
     .box img, .box video { display:block; width:100%; height:100%; object-fit:contain; }
     .spin { position:fixed; width:18px; height:18px; border-radius:50%; border:3px solid rgba(255,255,255,.35); border-top-color:#fff;
@@ -207,8 +208,14 @@
     :host(.pin) .box img, :host(.pin) .box video { object-fit:fill; user-select:none; -webkit-user-drag:none; }
     .pct { position:fixed; right:16px; bottom:16px; padding:4px 10px; border-radius:12px; background:rgba(0,0,0,.75); color:#fff;
       font:600 13px "Segoe UI", system-ui, sans-serif; display:none; pointer-events:none; }
-  </style><div class="bd"></div><div class="box"></div><div class="spin"></div><div class="pct"></div>`;
-  const box = root.querySelector('.box'), spin = root.querySelector('.spin'), bd = root.querySelector('.bd'), pct = root.querySelector('.pct');
+  `;
+  root.append(style);
+  const [bd,box,spin,pct] = ['bd','box','spin','pct'].map(name => {
+    const node = document.createElement('div');
+    node.className = name;
+    root.append(node);
+    return node;
+  });
 
   let target = null, timer = 0, media = null, mx = 0, my = 0, active = false, frame = 0, sourceKey = null, lastResolve = 0;
   // Pinned (Z) view: scale and on-screen position of the image's top-left corner

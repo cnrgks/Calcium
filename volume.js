@@ -17,26 +17,38 @@
       try { if (new URL(src, location.href).origin === location.origin) return true; } catch { return false; }
       return el.crossOrigin != null;                  // cross-origin media loaded with CORS
     };
+    s.resume = () => {
+      if (!s.ctx || !['suspended','interrupted'].includes(s.ctx.state)) return;
+      s.ctx.resume().catch(() => {});
+    };
     s.hook = (el) => {
       if (s.linked.has(el) || s.failed.has(el) || !safe(el)) return;
       try {
         if (!s.ctx) {
           s.ctx = new AudioContext();
+          s.ctx.onstatechange = () => {
+            if (s.ctx.state === 'running' && s.value !== 1) s.scan(document);
+          };
           s.gain = s.ctx.createGain();
-          // Limiter: reduces clipping at high gain; active only above 100%
-          s.limit = s.ctx.createDynamicsCompressor();
-          s.limit.threshold.value = -3; s.limit.knee.value = 3; s.limit.ratio.value = 20;
-          s.limit.attack.value = 0.002; s.limit.release.value = 0.2;
+          // A compressor adds automatic makeup gain even below its threshold.
+          // Keep quiet samples linear and round only peaks above 80% full scale.
+          s.limit = s.ctx.createWaveShaper();
+          s.limit.curve = Float32Array.from({length:4097}, (_,i) => {
+            const x=i/2048-1, peak=Math.abs(x);
+            return peak<=0.8 ? x : Math.sign(x)*(0.8+0.2*Math.tanh((peak-0.8)/0.2));
+          });
           s.limit.connect(s.ctx.destination);
           s.route();
         }
+        // Routing to a suspended graph would silence the original player.
+        s.resume();
+        if (s.ctx.state !== 'running') return;
         const n = s.ctx.createMediaElementSource(el);
         n.connect(s.gain);
         s.linked.set(el, n);
         s.count++;
-        if (s.ctx.state === 'suspended') s.ctx.resume().catch(() => {});
       } catch (error) {
-        s.failed.add(el);
+        if (error.name === 'InvalidStateError') s.failed.add(el);
         console.warn('[Calcium volume] Player could not be connected:', error.name);
       }
     };
@@ -52,7 +64,7 @@
     const onMedia = (e) => {
       const el = e.composedPath?.()[0] || e.target;
       if (s.value !== 1 && el instanceof HTMLMediaElement) s.hook(el);
-      if (s.ctx?.state === 'suspended') s.ctx.resume().catch(() => {});
+      s.resume();
     };
     const pending = new Set();
     let scheduled = false;
@@ -89,6 +101,9 @@
       }
     };
     s.observe(document);
+    for (const event of ['pointerdown','keydown','touchend']) {
+      document.addEventListener(event, s.resume, {capture:true,passive:true});
+    }
     // Discover roots attached to existing hosts when their controls are used.
     document.addEventListener('pointerover', e => {
       if (s.value === 1) return;
@@ -96,8 +111,8 @@
     }, {capture:true,passive:true});
   }
   s.value = GAIN;
-  if (s.value !== 1) s.scan(document);
   s.route();
-  if (s.ctx?.state === 'suspended') s.ctx.resume().catch(() => {});
+  if (s.value !== 1) s.scan(document);
+  s.resume();
   return s.count;
 })();
