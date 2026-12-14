@@ -3,8 +3,47 @@ const fs=require('fs'),{randomUUID}=require('crypto');
 const validUrl=url=>typeof url==='string'&&url.length<=32768&&/^https?:\/\//i.test(url)&&(()=>{try{return !!new URL(url).hostname;}catch{return false;}})();
 class SavedTabs {
  constructor(file,onChange){this.file=file;this.onChange=onChange;this.data={groups:[]};if(fs.existsSync(file)){const stat=fs.statSync(file);if(stat.size>32*1024*1024)throw Error('Sekme arşivi çok büyük.');const data=JSON.parse(fs.readFileSync(file,'utf8'));if(!Array.isArray(data.groups))throw Error('Sekme arşivi okunamadı.');this.data=data;}for(const g of this.data.groups){g.locked=false;g.starred=false;}}
- change(fn){const next=structuredClone(this.data);const result=fn(next);const json=JSON.stringify(next);if(Buffer.byteLength(json)>32*1024*1024)throw Error('Sekme arşivi dolu.');fs.writeFileSync(this.file+'.tmp',json,{encoding:'utf8',flush:true});fs.renameSync(this.file+'.tmp',this.file);this.data=next;this.onChange?.();return result;}
- store(items,name='',destination){const links=items.filter(t=>validUrl(t.url)).map(t=>({id:randomUUID(),url:t.url,title:String(t.title||t.url).slice(0,2048)}));if(!links.length)throw Error('Kaydedilecek sekme yok.');return this.change(d=>{let g=destination&&d.groups.find(g=>g.id===destination&&!g.deleted&&!g.locked);if(destination&&!g)throw Error('Hedef grup kullanılamıyor.');if(!g){g={id:randomUUID(),name:String(name).slice(0,160),created:Date.now(),tabs:[],locked:false,starred:false};d.groups.unshift(g);}g.tabs.push(...links);return g.id;});}
+ // Session history is shared by all windows. Commit to disk before advancing it.
+ history=[];
+ historyBytes=0;
+ revision=0;
+ write(json){
+  if(Buffer.byteLength(json)>32*1024*1024)throw Error('Sekme arşivi dolu.');
+  fs.writeFileSync(this.file+'.tmp',json,{encoding:'utf8',flush:true});
+  fs.renameSync(this.file+'.tmp',this.file);
+ }
+ change(fn,saveInfo){
+  const next=structuredClone(this.data),result=fn(next);
+  const json=JSON.stringify(next),before=JSON.stringify(this.data);
+  if(json===before)return result;
+  const snapshot=Buffer.from(before);
+  this.write(json);
+  this.history.push({snapshot,save:saveInfo&&{...saveInfo,id:result}});
+  this.historyBytes+=snapshot.length;
+  while(this.history.length>50||this.historyBytes>64*1024*1024){
+   this.historyBytes-=this.history.shift().snapshot.length;
+  }
+  this.data=next;
+  this.revision++;
+  this.onChange?.();
+  return result;
+ }
+ undo(revision=this.revision){
+  if(revision!==this.revision)throw Error('Kasa başka bir pencerede değişti. Tekrar deneyin.');
+  const entry=this.history.at(-1);
+  if(!entry)return null;
+  const {snapshot,save}=entry;
+  const previous=JSON.parse(snapshot.toString());
+  const reopen=save?this.data.groups.find(g=>g.id===save.id).tabs.slice(-save.count):[];
+  this.write(snapshot);
+  this.history.pop();
+  this.historyBytes-=snapshot.length;
+  this.data=previous;
+  this.revision++;
+  this.onChange?.();
+  return {reopen,incognito:!!save?.incognito};
+ }
+ store(items,name='',destination,incognito=false){const links=items.filter(t=>validUrl(t.url)).map(t=>({id:randomUUID(),url:t.url,title:String(t.title||t.url).slice(0,2048)}));if(!links.length)throw Error('Kaydedilecek sekme yok.');return this.change(d=>{let g=destination&&d.groups.find(g=>g.id===destination&&!g.deleted&&!g.locked);if(destination&&!g)throw Error('Hedef grup kullanılamıyor.');if(!g){g={id:randomUUID(),name:String(name).slice(0,160),created:Date.now(),tabs:[],locked:false,starred:false};d.groups.unshift(g);}g.tabs.push(...links);return g.id;},{count:links.length,incognito});}
  edit(id,action,value){return this.change(d=>{const g=d.groups.find(g=>g.id===id);if(!g)throw Error('Grup bulunamadı.');if(action==='rename')g.name=String(value||'').slice(0,160);else if(action==='trash')g.deleted=Date.now();else if(action==='recover')delete g.deleted;else if(action==='remove'&&g.deleted)d.groups=d.groups.filter(x=>x!==g);else throw Error('Geçersiz işlem.');});}
  import(data){if(!Array.isArray(data?.groups)||data.groups.length>2000)throw Error('Geçersiz arşiv.');const groups=data.groups.map(g=>{if(!g||!Array.isArray(g.tabs)||g.tabs.length>10000||g.tabs.some(t=>!t||!validUrl(t.url)))throw Error('Geçersiz sekme.');return {id:randomUUID(),name:String(g.name||'').slice(0,160),created:Number.isFinite(g.created)?g.created:Date.now(),locked:false,starred:false,...(g.deleted?{deleted:Date.now()}:{}),tabs:g.tabs.map(t=>({id:randomUUID(),url:t.url,title:String(t.title||t.url).slice(0,2048)}))};});this.change(d=>d.groups.unshift(...groups));}
  splitTab(id,tabId){return this.moveTabs([{id,tabId}],null);}

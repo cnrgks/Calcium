@@ -22,5 +22,54 @@ try{
  const grouped=moving.moveTabs(multi,null);
  assert.deepEqual(moving.data.groups.find(g=>g.id===grouped).tabs.map(t=>t.id),[ids[0],extraTab]);
  assert(!moving.data.groups.some(g=>g.id===extra));
+ {
+ const history=new SavedTabs(path.join(dir,'undo.json'));
+ const steps=[];
+ function step(fn){steps.push(structuredClone(history.data));return fn();}
+ const a=step(()=>history.store([{url:'https://a.test/'},{url:'https://b.test/'}],'A'));
+ const b=step(()=>history.store([{url:'https://c.test/'}],'B'));
+ const [one,two]=history.data.groups[1].tabs.map(t=>t.id);
+ step(()=>history.moveGroup(a,b));
+ step(()=>history.edit(a,'rename','A2'));
+ step(()=>history.moveTab(a,two,a,one));
+ step(()=>history.moveTab(a,one,b,null));
+ const split=step(()=>history.splitTab(b,one));
+ step(()=>history.mergeGroups(split,a));
+ step(()=>history.consumeGroups([{id:a,tabIds:[one,two]},{id:b,tabIds:history.data.groups.find(g=>g.id===b).tabs.map(t=>t.id)}],'batch'));
+ const trash=history.data.groups.find(g=>g.deleted).id;
+ step(()=>history.recoverTab(trash,one));
+ step(()=>history.edit(trash,'recover'));
+ step(()=>history.edit(trash,'trash'));
+ step(()=>history.edit(trash,'remove'));
+ step(()=>history.import({groups:[{name:'Import',tabs:[{url:'https://d.test'}]}]}));
+ step(()=>history.edit(history.data.groups[0].id,'trash'));
+ step(()=>history.emptyTrash());
+ const rev=history.revision;
+ history.emptyTrash();
+ assert.equal(history.revision,rev,'no-op does not consume history');
+ assert.throws(()=>history.undo(rev-1));
+ const oldPath=history.file;
+ history.file=path.join(dir,'missing','undo.json');
+ assert.throws(()=>history.undo());
+ assert.equal(history.revision,rev);
+ history.file=oldPath;
+ while(steps.length){
+  const expected=steps.pop();
+  history.undo();
+  assert.deepStrictEqual(history.data,expected);
+  assert.deepStrictEqual(new SavedTabs(history.file).data,expected);
+ }
+ assert.equal(history.undo(),null);
+ assert.equal(history.historyBytes,0);
+ const dest=history.store([{url:'https://keep.test'}]);
+ history.store([{url:'https://private.test'}],'',dest,true);
+ const restored=history.undo();
+ assert(restored.incognito);
+ assert.deepEqual(restored.reopen.map(t=>t.url),['https://private.test']);
+ assert.equal(history.data.groups[0].tabs.length,1);
+ for(let i=0;i<60;i++)history.edit(dest,'rename',String(i));
+ assert.equal(history.history.length,50);
+ console.log('PASS: stepwise undo, durable writes, stale window and failed write protection, private saves and history cap');
+ }
  console.log('PASS: archive persistence, text round trip, trash recovery, durable reordering and cross-group moves, invalid move rollback and empty trash.');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
