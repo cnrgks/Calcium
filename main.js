@@ -1253,7 +1253,7 @@ function createView(tab) {
     if(tab.w.incognito){try{wc.sendToFrame([frameProcessId,frameRoutingId],'calcium-private-content-refresh');}catch{}}
     if (!isMain) return;
     tab.url = url;
-    if (!tab.hist || tab.hist.url.split('#')[0] !== url.split('#')[0]) recordVisit(tab, url, wc);   // single-page sites like YouTube
+    if (!tab.hist || tab.hist.url.split('#')[0] !== url.split('#')[0]) recordVisit(tab, url, wc, true);
     pushState();
   });
   on('did-fail-load', (_e, code, _desc, _url, isMain) => {
@@ -1326,7 +1326,7 @@ function createView(tab) {
 }
 
 // The same URL on the same day is kept as one row (moved to the top). Reloads and waking tabs add no new entry.
-function recordVisit(tab, url, wc) {
+function recordVisit(tab, url, wc, sameDocument = false) {
   if (!/^https?:/i.test(url || '') || (tab.w && tab.w.incognito)) return;   // incognito does not write history
   if (tab.hist && tab.hist.url === url && history.includes(tab.hist)) return;
   const now = Math.max(Date.now(), history.length ? history[0].t + 1 : 0);   // t is also the ID: must be unique
@@ -1336,6 +1336,10 @@ function recordVisit(tab, url, wc) {
     if (history[i].url === url) { e = history.splice(i, 1)[0]; break; }
   }
   if (!e) e = { url, title: '', t: now };
+  // pushState may not emit another favicon event. Avoid copying large inline images.
+  if (sameDocument && !e.favicon && /^https?:\/\//i.test(tab.favicon) && tab.favicon.length <= 4096) {
+    e.favicon = tab.favicon;
+  }
   e.t = now;
   const title = wc && !wc.isDestroyed() ? wc.getTitle() : '';
   if (title && title !== url && !/^https?:/i.test(title)) e.title = title;

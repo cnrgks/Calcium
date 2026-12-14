@@ -36,10 +36,28 @@ function resolveInput(input,{siteCommands=[],textReplacements=[],searchUrl}={}){
  const url=/^(?:https?|file|about|data|view-source|chrome-extension|calcium|mondium|blob):/i.test(text)||/^localhost(?::\d+)?(?:\/|$)/i.test(text)||!/[\s]/.test(text)&&/^[^\s/]+\.[a-z]{2,}(?::\d+)?(?:\/.*)?$/i.test(text)||/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/.test(text);
  return url?{kind:'url',url:text}:{kind:'search',url:searchUrl+encodeURIComponent(text),query:text};
 }
+function fillHistoryIcons(items, ordered){
+ const missing=items.flatMap(item=>[item,...(item.variants||[])]).filter(item=>item.url&&!item.favicon);
+ if(!missing.length)return;
+ // Look only in the supplied history, including older duplicate visits and non-matching titles.
+ const byUrl=new Map(),byOrigin=new Map();
+ for(const visit of ordered){
+  if(!/^(https?:\/\/|data:image\/)/i.test(visit.favicon)||!/^https?:\/\//i.test(visit.url))continue;
+  if(byUrl.has(visit.url))continue;
+  let origin;
+  try{origin=new URL(visit.url).origin;}catch{continue;}
+  byUrl.set(visit.url,visit.favicon);
+  if(!byOrigin.has(origin))byOrigin.set(origin,visit.favicon);
+ }
+ for(const item of missing){
+  try{item.favicon=byUrl.get(item.url)||byOrigin.get(new URL(item.url).origin)||null;}catch{}
+ }
+}
 function browsingSuggestions(visits,searches,text,currentUrl){
  const q=String(text||'').trim().toLocaleLowerCase('tr');if(!q)return {items:[],inline:''};
  const words=q.split(/\s+/),seen=new Set(),groups=new Map(),candidates=[];
- for(const h of [...visits].sort((a,b)=>(b.t||0)-(a.t||0))){
+ const ordered=[...visits].sort((a,b)=>(b.t||0)-(a.t||0));
+ for(const h of ordered){
   if(typeof h.url!=='string'||!/^https?:\/\//i.test(h.url)||seen.has(h.url)||h.url===currentUrl)continue;
   const label=h.url.replace(/^https?:\/\/(?:www\.)?/i,''),haystack=(h.url+' '+label+' '+(h.title||'')).toLocaleLowerCase('tr');
   const matches=words.every(w=>haystack.includes(w));
@@ -53,6 +71,7 @@ function browsingSuggestions(visits,searches,text,currentUrl){
  }
  const items=candidates.filter(group=>group.matches).slice(0,8).map(group=>group.item);
  items.push(...suggestions(searches,text).items);items.splice(8);
+ fillHistoryIcons(items,ordered);
  const prefix=!/\s/.test(String(text||''))&&items.find(h=>h.url&&h.url.replace(/^https?:\/\/(?:www\.)?/i,'').toLowerCase().startsWith(q));
  return {items,inline:prefix?prefix.url.replace(/^https?:\/\/(?:www\.)?/i,''):''};
 }

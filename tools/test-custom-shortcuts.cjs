@@ -13,6 +13,21 @@ assert.deepEqual(api.suggestions([{url:'https://visited.test',title:'Visited'},{
 const visited=api.browsingSuggestions([{url:'https://www.youtube.com/',title:'YouTube'},{url:'https://www.youtube.com/',title:'YouTube'}],[{query:'youtube music'}],'you');
 assert.equal(visited.items.filter(x=>x.url).length,1);assert.equal(visited.inline,'youtube.com/');assert(visited.items.some(x=>x.value==='youtube music'));assert.equal(api.browsingSuggestions([],[],'youtube').items.length,0);assert.equal(api.browsingSuggestions([{url:'javascript:alert(1)',title:'YouTube'}],[],'youtube').items.length,0);
 const modHistory=[{url:'https://modrinth.com/',title:'Modrinth how to'}];
+const originIcon='https://cdn.test/site.png',specific='https://cdn.test/page.png';
+const visits=[
+ {url:'https://site.test/a',title:'Sample',t:10},
+ {url:'https://site.test/b',title:'Sample',t:9},
+ {url:'https://site.test/c',title:'Sample',t:8,favicon:specific},
+ {url:'https://other.site.test/',title:'Sample',t:7},
+ {url:'https://site.test:8080/',title:'Sample',t:6},
+ {url:'https://site.test/',title:'Home',t:11,favicon:originIcon},
+ {url:'https://site.test/b',title:'Old',t:4,favicon:specific}
+];
+const row=api.browsingSuggestions(visits,[],'sample','https://site.test/').items[0];
+assert.equal(row.favicon,originIcon);
+assert.deepEqual(row.variants.map(x=>x.favicon),[specific,specific,null,null]);
+assert.equal(visits[0].favicon,undefined);
+assert.equal(api.browsingSuggestions(visits.slice(0,2),[],'sample').items[0].favicon,null);
 assert.equal(api.browsingSuggestions(modHistory,[],'mod').inline,'modrinth.com/');
 for(const query of ['mod ','mod  ','mod how to',' mod','mod\t']){
  const result=api.browsingSuggestions(modHistory,[],query);
