@@ -664,7 +664,10 @@ function ensureUBlock(target){
   if(!ready)throw Error('uBlock Origin filters are not ready');
   // Electron's extension API does not reliably enforce blocking webRequest listeners.
   // Run network decisions through the loaded uBO engine; cosmetics stay in the extension.
-  await require('./private-ubo').attachPrivateUBlock(target,uboBackground,webContents);
+  await require('./private-ubo').attachPrivateUBlock(target,uboBackground,webContents,undefined,()=>{
+   const content=incognitoSes&&privateContent.get(incognitoSes);
+   if(content)uboBackground()?.executeJavaScript(content.install).catch(error=>console.warn('Private cosmetic filtering:',error.message));
+  });
   const background=uboBackground();if(background)await background.executeJavaScript("if(!µBlock.userSettings.autoUpdate)µBlock.changeUserSettings('autoUpdate',true);").catch(()=>{});
   console.log('uBlock Origin '+ext.version+' ready'+(target===mainSes?'':' (private)'));return true;
  })().catch(error=>{uboErrors.set(target,error.message);console.error('uBlock Origin:',error.message);return false});
@@ -687,9 +690,13 @@ ipcMain.on('calcium-link-title', (e, data) => {
   try {if(!/^https?:$/.test(new URL(data.url).protocol))return;}catch{return;}
   const title=data.title.replace(/\s+/g,' ').trim().slice(0,300);if(title){tab.linkTitleHint={url:data.url,title,at:Date.now()};e.returnValue=true;}
 });
+ipcMain.on('calcium-zoom-visible', (e, visible) => {
+  const tab = byWcId.get(e.sender.id);
+  if (tab && e.senderFrame === e.sender.mainFrame) tab.zoomVisible = visible === true;
+});
 ipcMain.on('calcium-zoom-download', (e, url) => {
   const tab = byWcId.get(e.sender.id);
-  if (!settings.hoverZoom || !tab || !tab.view || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
+  if (!tab || (!settings.hoverZoom && !tab.zoomVisible) || !tab.view || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
   if (!/^https?:/i.test(e.sender.getURL())) return;
   e.sender.downloadURL(url);
 });
@@ -724,8 +731,9 @@ async function go(wc, url, savedNavigation) {
   const p = prepareUrl(wc, url);
   if (savedNavigation?.entries[savedNavigation.index]?.url === p.url) {
     try {
-      await wc.navigationHistory.restore(savedNavigation);
-      if (wc.isDestroyed() || navigationEpoch.get(wc) !== epoch || wc.getURL() === p.url) return;
+      // A stalled history restore must not leave a newly created view blank.
+      await Promise.race([wc.navigationHistory.restore(savedNavigation), timeout(10000)]);
+      if (wc.isDestroyed() || navigationEpoch.get(wc) !== epoch || wc.getURL() === p.url || wc.isLoadingMainFrame()) return;
     } catch {}
   }
   if (wc.isDestroyed() || navigationEpoch.get(wc) !== epoch) return;
@@ -870,6 +878,29 @@ function endIncognito() {
   for (let i = downloads.length - 1; i >= 0; i--) if (downloads[i].incognito && downloads[i].state !== 'progressing') downloads.splice(i, 1);
 }
 
+function downloadProgress() {
+  const active = downloads.filter((d) => d.state === 'progressing');
+  const recv = active.reduce((a, d) => a + d.received, 0), tot = active.reduce((a, d) => a + (d.total || 0), 0);
+  return { any: downloads.length > 0, active: active.length, progress: tot ? recv / tot : (active.length ? -1 : 1) };
+}
+let progressTimer;
+function scheduleDownloadProgress() {
+  if (progressTimer) return;
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    const progress = downloadProgress();
+    const updates = downloads.filter(d => d.item && d.state === 'progressing')
+      .map(({id, received, total, incognito}) => ({id, received, total, incognito}));
+    const normal = updates.filter(d => !d.incognito);
+    const update = (wc, owner) => {
+      if (!wc.isDestroyed()) wc.send('page-update', {downloadBytes: owner.incognito ? updates : normal});
+    };
+    forEachWin(() => send('state', {downloadProgress: progress}));
+    for (const t of allTabs()) if (t.view && pageKind(t.url) === 'downloads') update(t.view.webContents,t.w);
+    for (const [owner,panel] of downloadPanels) if (!panel.isDestroyed()) update(panel.webContents,owner);
+  }, 250);
+}
+
 function setupSession(ses = mainSes, incognito = false) {
   ses.registerPreloadScript({id:'calcium-scrollbar',type:'frame',filePath:path.join(__dirname,'overlay-scrollbar.js')});
   ses.setSpellCheckerEnabled(false);
@@ -917,6 +948,8 @@ function setupSession(ses = mainSes, incognito = false) {
     const finish=allowed=>{if(allowed&&['media','display-capture'].includes(permission)){const tab=byWcId.get(wc?.id);if(tab)tab.mediaPermission=true;}cb(allowed);};
     const k = known(key);
     if (k !== undefined) return finish(k);
+    // Match closing the notification prompt without saving a site decision.
+    if (permission === 'notifications') return finish(false);
     const w = winOfWc(wc);
     if (!w) return cb(false);
     useWin(w);
@@ -961,9 +994,12 @@ function setupSession(ses = mainSes, incognito = false) {
     downloads.unshift(d);
     if (downloads.length > DOWNLOADS_MAX) downloads.length = DOWNLOADS_MAX;
     item.on('updated', (_ev, state) => {
-      const selected=item.getSavePath();if(selected){d.file=selected;d.name=path.basename(selected);}
-      d.state = state; d.paused = item.isPaused(); d.received = item.getReceivedBytes(); d.total = item.getTotalBytes();
-      forEachWin(() => schedulePush()); notifyPages('downloads');
+      const selected = item.getSavePath(), paused = item.isPaused();
+      const changed = d.state !== state || d.paused !== paused || d.file !== (selected || d.file);
+      if(selected){d.file=selected;d.name=path.basename(selected);}
+      d.state = state; d.paused = paused; d.received = item.getReceivedBytes(); d.total = item.getTotalBytes();
+      scheduleDownloadProgress();
+      if (changed) notifyPages('downloads');
     });
     item.once('done', (_ev, state) => {
       const selected=item.getSavePath();if(selected){d.file=selected;d.name=path.basename(selected);}
@@ -1240,7 +1276,7 @@ function createView(tab) {
       tab.blocked = 0; tab.favicon = null; tab.iconColor=null;
       clearNavigationTimer();
       navigationTimer = setTimeout(() => {
-        if (wc.isDestroyed()) return;
+        if (wc.isDestroyed() || tab.view !== view || !tab.pendingLoadUrl) return;
         wc.stop();
         tab.loading = false;
         tab.title = 'Sayfa yanıt vermedi - yenileyin';
@@ -1248,7 +1284,7 @@ function createView(tab) {
       }, 45000);
     }
   });
-  on('did-navigate', (_e, url, code) => { tab.pendingLoadUrl=null;tab.formDirty=false;tab.mediaPermission=false;tab.url = url; if (!code || code < 400) recordVisit(tab, url, wc); pushState(); });
+  on('did-navigate', (_e, url, code) => { clearNavigationTimer(); tab.zoomVisible=false;tab.pendingLoadUrl=null;tab.formDirty=false;tab.mediaPermission=false;tab.url = url; if (!code || code < 400) recordVisit(tab, url, wc); pushState(); });
   on('did-navigate-in-page', (_e, url, isMain, frameProcessId, frameRoutingId) => {
     if(tab.w.incognito){try{wc.sendToFrame([frameProcessId,frameRoutingId],'calcium-private-content-refresh');}catch{}}
     if (!isMain) return;
@@ -1733,7 +1769,7 @@ function destroyView(tab) {
   if(tab.titleRequest)tab.titleRequest.abort();
   const view=tab.view;if(!view)return;
   // Detach ownership before close() emits synchronous extension callbacks.
-  tab.view=null;byWcId.delete(tab.wcId);tab.wcId=null;
+  tab.zoomVisible=false;tab.view=null;byWcId.delete(tab.wcId);tab.wcId=null;
   const owner=tab.w?.win;
   if(owner&&!owner.isDestroyed())try{owner.contentView.removeChildView(view);}catch{}
   const wc=view.webContents;
@@ -2225,8 +2261,6 @@ function pushState() {
   const t = activeTab();
   const wc = t && t.view ? t.view.webContents : null;
   const nav = wc && wc.navigationHistory;
-  const active = downloads.filter((d) => d.state === 'progressing');
-  const recv = active.reduce((a, d) => a + d.received, 0), tot = active.reduce((a, d) => a + (d.total || 0), 0);
   win.setTitle((t ? `${t.title} - ` : '') + (W.incognito ? 'Calcium (Gizli)' : 'Calcium'));
   send('state', {
     onboarding:!settings.firstRunDone,
@@ -2268,7 +2302,7 @@ function pushState() {
     bookmarksBar: hasBookmarks(),
     fullUrl: true,
     searchName: (SEARCH_ENGINES[settings.searchEngine] || SEARCH_ENGINES.google).name,
-    downloads: { any: downloads.length > 0, active: active.length, progress: tot ? recv / tot : (active.length ? -1 : 1) }
+    downloads: downloadProgress()
   });
   if (!W.incognito) saveSession();
 }
@@ -2312,17 +2346,22 @@ function openFind() {
   view.setBackgroundColor('#00000000');
   view.webContents.setWindowOpenHandler(()=>({action:'deny'}));view.webContents.on('will-navigate',e=>e.preventDefault());
   view.webContents.on('before-input-event',(e,input)=>inWin(w,()=>{if(handleShortcut(input,true))e.preventDefault();}));
+  view.webContents.on('blur', () => setImmediate(() => {
+    if (windows.includes(w) && w.findView === view && !view.webContents.isDestroyed() && !view.webContents.isFocused())
+      inWin(w, () => closeFind(w.win.isFocused() && !w.ui.webContents.isFocused() && !overlayOpen));
+  }));
   view.webContents.loadURL(FIND_URL).catch(()=>{if(w.findView===view)inWin(w,closeFind);});
  }else if(w.findReady){w.findView.webContents.focus();w.findView.webContents.send('page-update',{focus:true});}
  layout();pushState();
 }
 function destroyFind(w){const view=w.findView;if(!view)return;w.findView=null;w.findReady=false;try{w.win.contentView.removeChildView(view);view.webContents.close();}catch{}}
 
-function closeFind() {
+function closeFind(restoreFocus = true) {
   findOpen = false;destroyFind(W);
   withActive((wc) => wc.stopFindInPage('clearSelection'));
   layout(); pushState();
-  withActive((wc) => wc.focus());
+  if (restoreFocus) withActive((wc) => wc.focus());
+
 }
 
 // Suggestions come only from local browsing/search history; private windows never use normal history.
@@ -2388,7 +2427,7 @@ ipcMain.on('ui', (e, cmd, arg) => {
   switch (cmd) {
     case 'navigate': if(typeof arg==='string'&&arg.trim())navigateInput(arg); break;
     case 'back': goBack(); break;
-    case 'back-private': if(W.incognito)withActive(wc=>{
+    case 'back-tab': withActive(wc=>{
       const history = wc.navigationHistory;
       if (!history.canGoBack()) return;
       const index = history.getActiveIndex() - 1;
@@ -2482,6 +2521,7 @@ function handleShortcut(input, fromUi = false) {
   if (input.type && input.type !== 'keyDown') return false;
   const ctrl = isMac ? input.meta : input.control;
   const k = (input.key || '').toLowerCase();
+  if (!fromUi && settings.hoverZoom === false && input.control && !input.shift && !input.alt && (k === 's' || k === 'z') && activeTab()?.zoomVisible) return false;
   const addressOpen = ['address', 'newtab', 'omni'].includes(overlayKind) || (fromUi && W.addressFocused);
   if (addressOpen && (ctrl && (k === 'f' || k === 'g') || k === 'f3')) return true;
   if (input.isAutoRepeat && ctrl && input.shift && k === 'z') return true;
@@ -3343,10 +3383,6 @@ function showContextMenu(wc, p) {
     const address=wc.getURL();
     if(/^https?:/i.test(address)){
       items.push({label:'Bağlantıyı kopyala',click:()=>clipboard.writeText(address)});
-      if(!W.incognito && byWcId.has(wc.id))items.push({
-        label:'Varsayılan tarayıcıda aç',
-        click:()=>shell.openExternal(address).catch(error=>console.warn('Tarayıcı açılamadı',error.message))
-      });
     }
     const nav = wc.navigationHistory;
     items.push({ label: 'Geri', enabled: nav ? nav.canGoBack() : wc.canGoBack(), click: goBack });

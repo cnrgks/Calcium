@@ -153,6 +153,7 @@ inMainWorld(() => {
 // Built-in image zoom world (1014, see hoverzoom.js): separate img/media rule so the site's CSP doesn't block
 // the large image from another server (extension content scripts work this way in Chrome too).
 if (/^https?:$/.test(location.protocol)) {
+  contextBridge.exposeInIsolatedWorld(1014, 'calciumZoomVisible', visible => ipcRenderer.send('calcium-zoom-visible', visible === true));
   contextBridge.exposeInIsolatedWorld(1014, 'calciumZoomDownload', (url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) ipcRenderer.send('calcium-zoom-download', url);
   });

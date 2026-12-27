@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-K5JHKFlgSiqLLMMXbyGj605KWkjqBof5Ob7bJRT1o1g='; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-1ql0FMVuv6C6VQEwmVbS3Twlm1WqrDTQc7V+YDxA+6o='; img-src data:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>İndirilenler</title>
 <style>
@@ -214,6 +214,19 @@ function act(label, cmd, id) {
   return b;
 }
 
+const activeRows = new Map();
+function updateBytes(updates) {
+  for (const data of updates) {
+    const row = activeRows.get(data.id);
+    if (!row) continue;
+    const {item, status, bar, fill} = row;
+    item.received = data.received;
+    item.total = data.total;
+    status.textContent = statusOf(item).text;
+    bar.classList.toggle('ind', !item.total);
+    fill.style.width = item.total ? (100 * item.received / item.total).toFixed(1) + '%' : '30%';
+  }
+}
 function itemEl(d) {
   const gone = d.state === 'cancelled' || (d.state === 'completed' && !d.exists);
   const el = document.createElement('div'); el.className = 'dl' + (gone ? ' gone' : '');
@@ -238,6 +251,7 @@ function itemEl(d) {
     const bar = document.createElement('div'); bar.className = 'bar' + (d.total ? '' : ' ind') + (d.paused ? ' paused' : '');
     const fill = document.createElement('i'); fill.style.width = d.total ? (100 * d.received / d.total).toFixed(1) + '%' : '30%';
     bar.appendChild(fill); body.appendChild(bar);
+    activeRows.set(d.id, {item:d, status:s, bar, fill});
   }
 
   const acts = document.createElement('div'); acts.className = 'acts';
@@ -261,6 +275,7 @@ function itemEl(d) {
 }
 
 function render() {
+  activeRows.clear();
   const q = query.toLocaleLowerCase('tr');
   const shown = q ? list.filter((d) => (d.name + ' ' + d.url).toLocaleLowerCase('tr').includes(q)) : list;
   const box = $('list');
@@ -296,10 +311,10 @@ async function refresh() {
     const previous = new Map(list.map(item => [item.id, item]));
     list = (await api.call('downloads-list', 'summary')).map(item => {
       const old = previous.get(item.id);
-      return old?.state === item.state ? { ...item, exists: old.exists, icon: old.icon } : item;
+      return old?.state === item.state ? { ...item, exists: old.exists, icon: old.icon } : {...item};
     });
     render();
-    list = await api.call('downloads-list');
+    list = (await api.call('downloads-list')).map(item => ({...item}));
     render();
   } catch (error) { console.warn('Downloads:', error.message); }
   finally { loading = false; if (again) { again = false; refresh(); } }
@@ -321,7 +336,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 if (api) {
-  api.onUpdate((d) => { applyTheme(d.theme); if (d.changed === 'downloads') refresh(); });
+  api.onUpdate((d) => { if (d.downloadBytes) return updateBytes(d.downloadBytes); applyTheme(d.theme); if (d.changed === 'downloads') refresh(); });
   api.get().then((d) => applyTheme(d.theme)).catch(() => {});
 }
 refresh();

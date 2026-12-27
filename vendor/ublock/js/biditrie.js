@@ -823,8 +823,11 @@ class BidiTrieContainer {
     }
 
     growBuf(trieGrow, charGrow) {
+        // Calcium: leave room for more cells before moving all character data
+        // again. shrinkBuf compacts the two regions when optimization ends.
+        const reserve = Math.min(this.buf8.length >>> 2, 4 * 1024 * 1024);
         const char0 = Math.max(
-            roundToPageSize(this.buf32[TRIE1_SLOT] + trieGrow),
+            roundToPageSize(this.buf32[TRIE1_SLOT] + trieGrow + (trieGrow ? reserve : 0)),
             this.buf32[CHAR0_SLOT]
         );
         const char1 = char0 + this.buf32[CHAR1_SLOT] - this.buf32[CHAR0_SLOT];
@@ -833,7 +836,7 @@ class BidiTrieContainer {
             this.buf8.length
         );
         if ( bufLen > this.buf8.length ) {
-            this.reallocateBuf(bufLen);
+            this.reallocateBuf(Math.max(bufLen, this.buf8.length + reserve));
         }
         if ( char0 !== this.buf32[CHAR0_SLOT] ) {
             this.buf8.copyWithin(

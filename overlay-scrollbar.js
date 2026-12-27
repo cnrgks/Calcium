@@ -20,6 +20,8 @@ if (/^(https?:|file:|about:)$/.test(location.protocol)) {
         const point = start + Math.max(0,length-1)*fraction;
         const hit = document.elementsFromPoint(horizontal?point:edge,horizontal?edge:point).find(node=>!isOverlay(node));
         if (!hit || (hit!==target&&!target.contains(hit))) return true;
+        const popup=hit.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"],[popover],#pop,.modal');
+        if (popup && !popup.contains(target)) return true;
       }
       return false;
     }
@@ -28,7 +30,7 @@ if (/^(https?:|file:|about:)$/.test(location.protocol)) {
       const host = document.createElement('div');
       host.setAttribute('data-calcium-scrollbar',target===document.scrollingElement?'document':'panel');
       if(target!==document.scrollingElement)target.setAttribute('data-calcium-scrollable','');
-      host.style.cssText = 'all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important;right:0!important;top:0!important;width:10px!important;';
+      host.style.cssText = 'all:initial!important;position:fixed!important;z-index:1!important;pointer-events:none!important;right:0!important;top:0!important;width:10px!important;';
       const shadow = host.attachShadow({ mode: 'closed' });
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(':host{color-scheme:light dark}.track{position:absolute;inset:0;pointer-events:auto;touch-action:none}.thumb{position:absolute;right:1px;width:1px;border-radius:4px;background:#808080;opacity:.7;transition:width .12s,opacity .12s;pointer-events:none}.track:hover .thumb,.track.drag .thumb{width:4px;opacity:1}.track:focus-visible{outline:1px solid #808080;outline-offset:-1px}');
@@ -40,7 +42,7 @@ if (/^(https?:|file:|about:)$/.test(location.protocol)) {
       track.setAttribute('aria-orientation', 'vertical');track.setAttribute('aria-valuemin','0');
       const entry = { target, host, track, thumb, dragging: null, top: 0, height: 0, thumbHeight: 0, max: 0 };
       entries.set(target, entry); document.documentElement.append(host);
-      const horizontal=document.createElement('div');horizontal.setAttribute('data-calcium-scrollbar-horizontal','');horizontal.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;height:10px!important;pointer-events:none!important;';
+      const horizontal=document.createElement('div');horizontal.setAttribute('data-calcium-scrollbar-horizontal','');horizontal.style.cssText='all:initial!important;position:fixed!important;z-index:1!important;height:10px!important;pointer-events:none!important;';
       const hs=horizontal.attachShadow({mode:'closed'}),ht=document.createElement('div'),hb=document.createElement('div'),hc=new CSSStyleSheet();hc.replaceSync('.track{position:absolute;inset:0;pointer-events:auto;touch-action:none}.thumb{position:absolute;bottom:1px;height:1px;border-radius:4px;background:#808080;opacity:.7;transition:height .12s}.track:hover .thumb,.track.drag .thumb{height:4px;opacity:1}');hs.adoptedStyleSheets=[hc];ht.className='track';hb.className='thumb';ht.append(hb);hs.append(ht);document.documentElement.append(horizontal);Object.assign(entry,{horizontal,ht,hb});ht.tabIndex=0;ht.setAttribute('role','scrollbar');ht.setAttribute('aria-label','Scroll');ht.setAttribute('aria-orientation','horizontal');ht.setAttribute('aria-valuemin','0');
       // Browser drawer scrollbars share the drawer's compositor transform.
       // Detached fixed overlays otherwise lag native clipping during the slide.
@@ -80,11 +82,11 @@ if (/^(https?:|file:|about:)$/.test(location.protocol)) {
         e.host.style.setProperty('display',max>1&&r.right>0&&r.bottom>0&&height>0&&(!activeDialog||activeDialog===target)?'block':'none','important');
         const visible=(!activeDialog||activeDialog===target)&&r.right>0&&r.bottom>0&&height>0;
         const width=root?innerWidth:target.clientWidth,left=Math.max(0,root?0:r.left),visibleWidth=Math.max(0,Math.min(width,innerWidth-left));e.left=left;e.width=visibleWidth;e.hmax=target.scrollWidth-width;e.thumbWidth=Math.min(visibleWidth,Math.max(24,visibleWidth*width/Math.max(1,target.scrollWidth)));
-        const bottom=Math.min(innerHeight,r.bottom),horizontalVisible=visible&&e.hmax>1&&visibleWidth>0&&(root||!covered(target,true,left,bottom-2,visibleWidth));
+        const bottom=Math.min(innerHeight,r.bottom),horizontalVisible=visible&&e.hmax>1&&visibleWidth>0&&!covered(target,true,left,bottom-2,visibleWidth);
         e.horizontal.style.setProperty('display',horizontalVisible?'block':'none','important');e.horizontal.style.setProperty('left',left+'px','important');e.horizontal.style.setProperty('top',(bottom-10)+'px','important');e.horizontal.style.setProperty('width',visibleWidth+'px','important');e.hb.style.width=e.thumbWidth+'px';e.hb.style.left=(e.hmax>0?Math.max(0,target.scrollLeft)/e.hmax*(visibleWidth-e.thumbWidth):0)+'px';e.ht.setAttribute('aria-valuemax',String(Math.max(0,e.hmax)));e.ht.setAttribute('aria-valuenow',String(target.scrollLeft));
         if(max<=1)continue;
         const top=Math.max(0,r.top),visibleHeight=Math.min(height,innerHeight-top);
-        if(!root&&!e.localParent&&visibleHeight>0&&covered(target,false,top,Math.min(innerWidth,r.right)-2,visibleHeight))e.host.style.setProperty('display','none','important');
+        if(visibleHeight>0&&covered(target,false,top,Math.min(innerWidth,r.right)-2,visibleHeight))e.host.style.setProperty('display','none','important');
         e.top=top;e.height=visibleHeight;e.max=max;e.thumbHeight=Math.min(visibleHeight,Math.max(24,visibleHeight*height/target.scrollHeight));
         e.host.style.setProperty('top',top+'px','important');e.host.style.setProperty('right',Math.max(0,innerWidth-r.right)+'px','important');e.host.style.setProperty('height',visibleHeight+'px','important');
         e.thumb.style.height=e.thumbHeight+'px';e.thumb.style.top=Math.max(0,target.scrollTop)/max*(visibleHeight-e.thumbHeight)+'px';
@@ -105,7 +107,6 @@ if (/^(https?:|file:|about:)$/.test(location.protocol)) {
     // Recheck occlusion when a site opens/closes a popup, including keyboard
     // suggestions. Ignore our own geometry writes to avoid a feedback loop.
     new MutationObserver(records=>{
-      if(location.protocol!=='file:'&&entries.size<2)return;
       if(records.some(r=>!isOverlay(r.target)&&(r.type!=='childList'||[...r.addedNodes,...r.removedNodes].some(node=>!isOverlay(node)))))schedule();
     }).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
     const discover=event=>{for(const node of event.composedPath()){if(node?.nodeType!==1||node.hasAttribute('data-calcium-scrollbar'))continue;const style=getComputedStyle(node);if((/auto|scroll/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+1)||(/auto|scroll/.test(style.overflowX)&&node.scrollWidth>node.clientWidth+1))add(node);}schedule();};

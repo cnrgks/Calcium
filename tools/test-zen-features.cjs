@@ -69,6 +69,19 @@ app.whenReady().then(async()=>{
  await win.webContents.executeJavaScript(`document.querySelector('#newtabQuery').value='kick';document.querySelector('#newtabQuery').dispatchEvent(new Event('input'))`);
  win.webContents.send('newtab-results',{q:'kick',items:[{title:'KICK',url:'https://kick.com/',kind:'hist'}]});await new Promise(r=>setTimeout(r,40));
  assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('#newtabResults button').length`),2);
+ win.webContents.send('state',{downloadProgress:{any:true,active:1,progress:0.5}});
+ win.webContents.send('newtab-results',{q:'kick',items:[{title:'KICK',url:'https://kick.com/',home:true},{title:'Video',url:'https://kick.com/a',variants:[{title:'Video',url:'https://kick.com/b'}]}]});
+ await new Promise(r=>setTimeout(r,40));
+ assert.deepEqual(await win.webContents.executeJavaScript(`(()=>{
+   const input=document.querySelector('#newtabQuery'), rows=document.querySelector('#newtabResults').children;
+   const key=key=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+   key('ArrowDown'); const closed=rows[2].hidden;
+   key('ArrowRight');const expanded=!rows[2].hidden;
+   key('ArrowDown');key('ArrowLeft');
+   return [closed,expanded,rows[2].hidden,input.value,document.querySelector('#ring').style.background.includes('180deg')];
+ })()`),[true,true,true,'kick.com/a',true]);
+ win.webContents.send('newtab-results',{q:'kick',items:[{title:'KICK',url:'https://kick.com/',kind:'hist'}]});
+ await new Promise(r=>setTimeout(r,40));
  const steady=await win.webContents.executeJavaScript(`(()=>{window.previousSuggestion=document.querySelectorAll('#newtabResults button')[1];window.previousSuggestionIcon=window.previousSuggestion.firstElementChild;document.querySelector('#newtabQuery').value='kic';document.querySelector('#newtabQuery').dispatchEvent(new Event('input'));return document.querySelectorAll('#newtabResults button').length===2&&document.querySelector('#newtabQuery').getAttribute('aria-expanded')==='true';})()`);assert(steady,'typing must not hide or empty suggestions while awaiting reply');
  win.webContents.send('newtab-results',{q:'kic',items:[{title:'KICK',url:'https://kick.com/',kind:'hist'}]});await new Promise(r=>setTimeout(r,30));assert(await win.webContents.executeJavaScript(`document.querySelectorAll('#newtabResults button')[1]===window.previousSuggestion&&document.querySelectorAll('#newtabResults button')[1].firstElementChild===window.previousSuggestionIcon`),'matching result rows and icons are reused');
  assert.equal(await win.webContents.executeJavaScript(`document.querySelector('#newtabQuery').getBoundingClientRect().top`),inputTop,'suggestions must not move the query input');

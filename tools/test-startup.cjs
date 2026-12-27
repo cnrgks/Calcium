@@ -98,6 +98,7 @@ m._compile(fs.readFileSync(entry,'utf8')+`\nmodule.exports.test={popupBrowserMen
  m.exports.test.settingsSet('newTabPrompt',true);await pause();
  console.log('PASS: centered address focus, left click, selected URL, same-tab submission, shortcuts, repeated focus, cancel and live setting toggle.');
 
+ m.exports.test.activateTab(settingsTab.id);
  await wc.executeJavaScript(`window.confirm=()=>{throw Error('Native confirmation must not be used')};window.deleteDecision=null;confirmSiteDeletion({display:'example.com',protected:true,open:true}).then(value=>window.deleteDecision=value);void 0`);
  assert.equal(await wc.executeJavaScript('document.querySelector("#siteDeleteConfirm [role=dialog]").getAttribute("aria-modal")'),'true');
  assert.equal(await wc.executeJavaScript('document.querySelector("#siteDeleteConfirm .note.warn").textContent.includes("korunuyor")'),true);
@@ -136,7 +137,12 @@ m._compile(fs.readFileSync(entry,'utf8')+`\nmodule.exports.test={popupBrowserMen
  m.exports.test.seedUiFixture();
  const beforeTabs=w.tabs.length,panel=m.exports.test.showDownloadsPanel();assert(panel);assert.equal(w.tabs.length,beforeTabs,'downloads does not create a tab');
  for(let i=0;i<50;i++){if(!panel.webContents.isLoading()&&await panel.webContents.executeJavaScript(`document.body.classList.contains('popup')&&!!window.pageApi`).catch(()=>false))break;await new Promise(r=>setTimeout(r,100));}
- assert(await panel.webContents.executeJavaScript(`document.body.innerText.includes('notlar.txt')&&!!document.querySelector('.bar')`));m.exports.test.finishFixture();await new Promise(r=>setTimeout(r,450));assert(!await panel.webContents.executeJavaScript(`!!document.querySelector('.bar')`),'popup receives live completion updates');
+ assert(await panel.webContents.executeJavaScript(`document.body.innerText.includes('notlar.txt')&&!!document.querySelector('.bar')`));await panel.webContents.executeJavaScript("new Promise(resolve=>{const ready=()=>loading ? setTimeout(ready,20) : resolve(true);ready()})");
+ await panel.webContents.executeJavaScript("window.originalBar=document.querySelector('.bar');void 0");
+ panel.webContents.send('page-update',{downloadBytes:[{id:'fixture-progress',received:768,total:1024}]});
+ await new Promise(r=>setTimeout(r,100));
+ assert.deepEqual(await panel.webContents.executeJavaScript("[window.originalBar===document.querySelector('.bar'), document.querySelector('.bar i').style.width]"),[true,'75%']);
+ m.exports.test.finishFixture();await new Promise(r=>setTimeout(r,450));assert(!await panel.webContents.executeJavaScript(`!!document.querySelector('.bar')`),'popup receives live completion updates');
  assert.equal(panel.getParentWindow(),w.win);assert.equal(panel.webContents.getLastWebPreferences().sandbox,true);
  assert.equal(await panel.webContents.executeJavaScript(`getComputedStyle(document.querySelector('nav')).display`),'none');
  const ownerBounds=w.win.getBounds(),panelBounds=panel.getBounds();assert(Math.abs(panelBounds.x+panelBounds.width/2-ownerBounds.x-ownerBounds.width/2)<3);

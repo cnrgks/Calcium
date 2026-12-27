@@ -492,7 +492,10 @@ let filterData = new Int32Array(FILTER_DATA_PAGE_SIZE * 5);
 let filterDataWritePtr = 2;
 const filterDataGrow = len => {
     if ( len <= filterData.length ) { return; }
-    const newLen = roundToFilterDataPageSize(len);
+    // Calcium: reserve 25% extra (at most 4 MiB) during list reloads.
+    // Growing one page at a time repeatedly copies the entire filter table.
+    const reserve = Math.min(filterData.length >>> 2, 1048576);
+    const newLen = roundToFilterDataPageSize(Math.max(len, filterData.length + reserve));
     const newBuf = new Int32Array(newLen);
     newBuf.set(filterData);
     filterData = newBuf;

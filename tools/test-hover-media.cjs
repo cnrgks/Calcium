@@ -12,7 +12,7 @@ app.whenReady().then(async()=>{
  assert(samples.length===18 && samples.every(n=>n<20),`scrollbar follows panel: ${samples}`);
  // Expose only the resolver for focused DOM regression checks; production remains isolated.
  const source=fs.readFileSync(path.join(__dirname,'..','hoverzoom.js'),'utf8');
- await win.webContents.executeJavaScript(source.replaceAll('location.hostname',"'www.youtube.com'").replace('  // ---- Display layer', '  window.testImageAt = imageAt; window.testUpgrade = upgrade; window.testYoutube = youtubeThumbnail; window.testHoverState=()=>({target,timer});\n  // ---- Display layer'));
+ await win.webContents.executeJavaScript(source.replaceAll('location.hostname',"'www.youtube.com'").replace('  // ---- Display layer', '  window.testImageAt = imageAt; window.testUpgrade = upgrade; window.testYoutube = youtubeThumbnail; window.testHoverState=()=>({target,timer,pinned}); window.testShow=show;\n  // ---- Display layer'));
  assert.equal(await win.webContents.executeJavaScript(`testUpgrade('https://yt3.googleusercontent.com/avatar=s88-c-k-c0x00ffffff-no-rj')`),'https://yt3.googleusercontent.com/avatar=s800-c-k-c0x00ffffff-no-rj','YouTube avatars request larger source');
  assert.equal(await win.webContents.executeJavaScript(`testImageAt(document.querySelector('#wrapper'),320,120)?.tagName`),'IMG','nested wrapper finds its image');
  assert.equal(await win.webContents.executeJavaScript(`testImageAt(document.querySelector('#wrapper'),500,120)`),null,'unrelated area does not select image');
@@ -43,6 +43,22 @@ app.whenReady().then(async()=>{
    return [disabled,temporaryOn,disabledAgain,enabled,temporaryOff,enabledAgain];
  })()`);
  assert.deepStrictEqual(controls,[false,true,false,true,false,true],'holding Ctrl temporarily inverts both preview modes');
+ const zoomKeys=await win.webContents.executeJavaScript(`(async()=>{
+   const api=window[Symbol.for('calcium.zoom')];
+   api.configure(false,false);
+   let saved=false;
+   window.calciumZoomDownload=url=>{saved=url.startsWith('data:image/');};
+   const ctrl=hold=>window.dispatchEvent(new KeyboardEvent(hold?'keydown':'keyup',{key:'Control',ctrlKey:hold}));
+   const key=k=>window.dispatchEvent(new KeyboardEvent('keydown',{key:k,ctrlKey:true,cancelable:true}));
+   ctrl(true);
+   testShow({url:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>'),sure:true});
+   await new Promise(resolve=>setTimeout(resolve,80));
+   key('s');key('z');ctrl(false);
+   const pinned=testHoverState().pinned;
+   ctrl(true);key('z');ctrl(false);
+   return [saved,pinned,testHoverState().pinned];
+ })()`);
+ assert.deepEqual(zoomKeys,[true,true,false]);
  // Exercise the same isolated world and real Web Audio graph used by tabs.
  const volume=fs.readFileSync(path.join(__dirname,'..','volume.js'),'utf8');
  const isolated=code=>win.webContents.executeJavaScriptInIsolatedWorld(1013,[{code}],true);

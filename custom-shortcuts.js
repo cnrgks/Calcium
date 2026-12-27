@@ -56,6 +56,7 @@ function fillHistoryIcons(items, ordered){
 function browsingSuggestions(visits,searches,text,currentUrl){
  const q=String(text||'').trim().toLocaleLowerCase('tr');if(!q)return {items:[],inline:''};
  const words=q.split(/\s+/),seen=new Set(),groups=new Map(),candidates=[];
+ let home;
  const ordered=[...visits].sort((a,b)=>(b.t||0)-(a.t||0));
  for(const h of ordered){
   if(typeof h.url!=='string'||!/^https?:\/\//i.test(h.url)||seen.has(h.url)||h.url===currentUrl)continue;
@@ -63,6 +64,17 @@ function browsingSuggestions(visits,searches,text,currentUrl){
   const matches=words.every(w=>haystack.includes(w));
   seen.add(h.url);
   const item={url:h.url,title:h.title||label,favicon:h.favicon||null,kind:'history',t:h.t||0};
+  if(!/\s/.test(text) && label.toLowerCase().startsWith(q)){
+   try {
+    const parsed=new URL(h.url);
+    const host=parsed.host.replace(/^www\./,'');
+    if(!parsed.username&&!parsed.password && (host.startsWith(q)||q===host+'/')){
+     const url=parsed.origin+'/';
+     home??={url,title:host,kind:'history',favicon:item.favicon,home:true};
+     if(url===home.url && h.url===url){home={...item,home:true};continue;}
+    }
+   } catch {}
+  }
   if(!h.title){if(matches)candidates.push({item,matches});continue;}
   let group=groups.get(h.title);
   if(!group){group={item,matches:false};groups.set(h.title,group);candidates.push(group);}
@@ -70,6 +82,7 @@ function browsingSuggestions(visits,searches,text,currentUrl){
   group.matches ||= matches;
  }
  const items=candidates.filter(group=>group.matches).slice(0,8).map(group=>group.item);
+ if(home)items.unshift(home);
  items.push(...suggestions(searches,text).items);items.splice(8);
  fillHistoryIcons(items,ordered);
  const prefix=!/\s/.test(String(text||''))&&items.find(h=>h.url&&h.url.replace(/^https?:\/\/(?:www\.)?/i,'').toLowerCase().startsWith(q));

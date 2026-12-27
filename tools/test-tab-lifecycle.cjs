@@ -17,6 +17,16 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async fn=>{for(let i=0;i<
  const original=api.newTab(historyFiles[0]),historyContents=original.view.webContents;
  await until(()=>historyContents.getURL()===historyFiles[0]&&!historyContents.isLoading());
  await historyContents.loadURL(historyFiles[1]);await historyContents.loadURL(historyFiles[2]);
+ const beforeBack=w.tabs.length;
+ await until(()=>w.ui.webContents.executeJavaScript("!document.querySelector('#back').disabled"));
+ await w.ui.webContents.executeJavaScript("document.querySelector('#back').dispatchEvent(new MouseEvent('auxclick',{button:1}))");
+ await until(()=>w.tabs.length===beforeBack+1);
+ const previous=w.tabs.find(t=>t!==original&&t.url===historyFiles[1]);
+ assert(previous);assert.equal(api.activeTab(),original);
+ api.activateTab(previous.id);
+ await until(()=>previous.view.webContents.getURL()===historyFiles[1]);
+ assert.equal(historyContents.getURL(),historyFiles[2]);
+ api.closeTab(previous.id);api.activateTab(original.id);
  historyContents.navigationHistory.goBack();await until(()=>historyContents.getURL()===historyFiles[1]&&!historyContents.isLoading());
  api.closeTab(original.id);api.handleShortcut({key:'t',control:true,shift:true,type:'keyDown'});
  const reopened=api.activeTab(),restoredContents=reopened.view.webContents;

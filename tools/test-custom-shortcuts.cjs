@@ -12,6 +12,12 @@ assert.throws(()=>api.saveRule('site',siteCommands,siteCommands[0]));assert.thro
 assert.deepEqual(api.suggestions([{url:'https://visited.test',title:'Visited'},{query:'nature videos'}],'visited').items,[]);assert.equal(api.suggestions([{query:'nature videos'}],'nature').items[0].value,'nature videos');assert.equal(api.suggestions([{query:'nature videos'}],'nature').inline,'');
 const visited=api.browsingSuggestions([{url:'https://www.youtube.com/',title:'YouTube'},{url:'https://www.youtube.com/',title:'YouTube'}],[{query:'youtube music'}],'you');
 assert.equal(visited.items.filter(x=>x.url).length,1);assert.equal(visited.inline,'youtube.com/');assert(visited.items.some(x=>x.value==='youtube music'));assert.equal(api.browsingSuggestions([],[],'youtube').items.length,0);assert.equal(api.browsingSuggestions([{url:'javascript:alert(1)',title:'YouTube'}],[],'youtube').items.length,0);
+const deep={url:'https://www.youtube.com/watch?v=123',title:'Clip',t:4};
+const root=api.browsingSuggestions([deep],[],'youtube');
+assert.equal(root.inline,'youtube.com/');
+assert.deepEqual(root.items.map(item=>item.url),['https://www.youtube.com/',deep.url]);
+assert.equal(api.browsingSuggestions([deep],[],'clip').items[0].url,deep.url);
+assert.equal(api.browsingSuggestions([deep],[],'youtube.com/w').items[0].url,deep.url);
 const modHistory=[{url:'https://modrinth.com/',title:'Modrinth how to'}];
 const originIcon='https://cdn.test/site.png',specific='https://cdn.test/page.png';
 const visits=[

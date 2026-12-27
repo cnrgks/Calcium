@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-fxKNRVCNIzIPpkHFDphjv0SBchpIKUcyiqGTKZSTzvI='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-qKFTa8V68Bz2IcF4OmqHmSNX7KjBG+s1qfQZlIew65E='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>Calcium</title>
 <style>
@@ -429,9 +429,9 @@ url.addEventListener('blur', () => send('address-focus-changed', false));
 let state = null, editing = false, drag = null;
 
 // ---------- Toolbar
-$('back').onclick = () => send('back');
+$('back').onclick = e => send(e.ctrlKey || e.metaKey ? 'back-tab' : 'back');
 $('back').onauxclick = (event) => {
-  if (event.button === 1 && state?.incognito) { event.preventDefault(); send('back-private'); }
+  if (event.button === 1) { event.preventDefault(); send('back-tab'); }
 };
 // Site info: "protect this site from clearing" and site data
 $('lead').onclick = (e) => { if (state && /^https?:/i.test(state.url || '') || /^[^:]+\.[a-z]/i.test(state && state.url || '')) send('site-menu', posOf(e.currentTarget)); };
@@ -549,6 +549,16 @@ function addSuggestionAge(container, row, item) {
   }
   row.append(age);
 }
+function handleGroupArrow(e, container, rows, index, select) {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !['ArrowLeft','ArrowRight'].includes(e.key)) return false;
+  const item = rows[index], open = e.key === 'ArrowRight';
+  if (item?.parentUrl && !open) index = rows.findIndex(r => r.url === item.parentUrl);
+  if (!rows[index]?.variants?.length) return false;
+  e.preventDefault();
+  toggleSuggestionGroup(container, rows[index].url, open);
+  if (item !== rows[index]) select(index, true);
+  return true;
+}
 function nextSuggestion(container, index, direction) {
   const rows = [...container.children];
   for (let offset = 1; offset <= rows.length; offset++) {
@@ -558,7 +568,8 @@ function nextSuggestion(container, index, direction) {
   return index;
 }
 function drawSug(res) {
-  const rows = [{ typed: true, text: typed.trim() }, ...suggestionRows(res.items)];
+  const rows = suggestionRows(res.items);
+  if (!rows[0]?.home || lastWasDelete) rows.unshift({typed:true,text:typed.trim()});
   sugRows = rows; sugSel = 0;
   sug.replaceChildren(...rows.map((r, i) => {
     const el = document.createElement('div'); el.className = 'sr' + (i === 0 ? ' sel' : '');
@@ -590,9 +601,8 @@ function drawSug(res) {
 function selectSug(i, fill) {
   if (!sugRows.length) return;
   sugSel = (i + sugRows.length) % sugRows.length;
-  if (fill && sugRows[sugSel].variants?.length) toggleSuggestionGroup(sug, sugRows[sugSel].url);
   [...sug.children].forEach((el, k) => el.classList.toggle('sel', k === sugSel));
-  if (fill) url.value = sugSel === 0 ? typed : sugRows[sugSel].value || prettyUrl(sugRows[sugSel].url);
+  if (fill) url.value = sugRows[sugSel].typed ? typed : sugRows[sugSel].value || prettyUrl(sugRows[sugSel].url);
 }
 url.addEventListener('input', (e) => {
   if(privatePromptOpening)return;
@@ -622,7 +632,7 @@ function expandTextInput(input,event){
 }
 browserApi.onInputExpanded(data=>{const input=$('newtabPrompt').hidden?url:$('newtabQuery');input.value=data.value;input.focus();input.setSelectionRange(input.value.length,input.value.length);input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:data.value}));});
 url.addEventListener('keydown', (e) => {
-  if(expandTextInput(url,e))return;
+  if(expandTextInput(url,e) || (!sug.hidden && handleGroupArrow(e,sug,sugRows,sugSel,selectSug)))return;
   if (e.key === 'ArrowDown' && !sug.hidden) { e.preventDefault(); selectSug(nextSuggestion(sug,sugSel,1), true); }
   else if (e.key === 'ArrowUp' && !sug.hidden) { e.preventDefault(); selectSug(nextSuggestion(sug,sugSel,-1), true); }
   else if (e.key === 'Enter') {
@@ -963,10 +973,13 @@ function render(s) {
   if (s.incognito && !ig.firstChild) { ig.innerHTML = PI.incognito; ig.append('Gizli'); }
   lastState = s;
   renderActions(s);
+  renderDownloadProgress(s.downloads);
+}
+function renderDownloadProgress(downloads) {
   const dl = $('dl');
-  dl.classList.toggle('show', s.downloads.any);
-  const p = s.downloads.active ? (s.downloads.progress < 0 ? 0.25 : s.downloads.progress) : 0;
-  $('ring').style.background = s.downloads.active
+  dl.classList.toggle('show', downloads.any);
+  const p = downloads.active ? (downloads.progress < 0 ? 0.25 : downloads.progress) : 0;
+  $('ring').style.background = downloads.active
     ? `conic-gradient(var(--accent) ${Math.round(p * 360)}deg, transparent 0)` : 'none';
 }
 let tabsKey = '', bmKey = '';
@@ -1145,7 +1158,11 @@ function activateExt(id) {
   b.classList.remove('peek'); b.style.left = b.style.top = '';
   return true;
 }
-browserApi.onState(render);
+browserApi.onState(update => {
+  if (!update.downloadProgress) return render(update);
+  if (state) state = {...state, downloads:update.downloadProgress};
+  renderDownloadProgress(update.downloadProgress);
+});
 // ================================================================ Chrome-style menu
 const P = (d) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
 const MI = {
@@ -1470,11 +1487,10 @@ browserApi.onMenuData((d) => { if (menu && menu.kind !== 'volume' && menu.kind !
 let promptRows = [], promptSelected = 0, promptTyped = '';
 function selectPromptResult(index, fill = false) {
   promptSelected = (index + promptRows.length) % Math.max(1,promptRows.length);
-  if (fill && promptRows[promptSelected]?.variants?.length) toggleSuggestionGroup($('newtabResults'), promptRows[promptSelected].url);
   [...$('newtabResults').children].forEach((el,i) => { el.classList.toggle('sel',i===promptSelected); el.setAttribute('aria-selected', String(i===promptSelected)); });
   if(promptRows.length)$('newtabQuery').setAttribute('aria-activedescendant','newtab-result-'+promptSelected);else $('newtabQuery').removeAttribute('aria-activedescendant');
   if (fill) {
-    $('newtabQuery').value = promptSelected === 0 ? promptTyped : promptRows[promptSelected].value || prettyUrl(promptRows[promptSelected].url);
+    $('newtabQuery').value = promptSelected === 0 && !promptRows[0].home ? promptTyped : promptRows[promptSelected].value || prettyUrl(promptRows[promptSelected].url);
     $('newtabResults').children[promptSelected]?.scrollIntoView({block:'nearest'});
   }
 }
@@ -1490,14 +1506,16 @@ $('newtabQuery').oninput = event => {
 };
 browserApi.onNewTabResults((r) => {
   if ($('newtabPrompt').hidden || r.q !== promptTyped) return;
-  promptRows = r.items.length ? [{title:promptTyped},...suggestionRows(r.items)] : []; promptSelected=0;
+  promptRows = suggestionRows(r.items);
+  if (promptRows.length && (!promptRows[0].home || promptWasDelete)) promptRows.unshift({title:promptTyped});
+  promptSelected=0;
   $('newtabQuery').setAttribute('aria-expanded',String(promptRows.length>0));
   const existing=new Map([...$('newtabResults').children].map(row=>[row.dataset.key,row]));
   $('newtabResults').replaceChildren(...promptRows.map((item,i)=>{
     const key=item.value||item.url||'query';const row=existing.get(key)||document.createElement('button');row.dataset.key=key;row.id='newtab-result-'+i;row.type='button';row.setAttribute('role','option');
     let icon=row.firstElementChild;if(!icon){icon=document.createElement('span');row.append(icon);}
-    const iconKey=JSON.stringify([i===0,item.kind,item.favicon]);
-    if(row.dataset.icon!==iconKey){row.dataset.icon=iconKey;drawSuggestionIcon(icon,item,i===0);
+    const iconKey=JSON.stringify([!item.url&&!item.value,item.kind,item.favicon]);
+    if(row.dataset.icon!==iconKey){row.dataset.icon=iconKey;drawSuggestionIcon(icon,item,!item.url&&!item.value);
     }
     let label=row.querySelector('.result-label');if(!label){label=document.createElement('span');label.className='result-label';row.append(label);}label.textContent=item.title||item.url;
     if(item.url){const small=document.createElement('small');small.textContent=prettyUrl(item.url);label.append(small);}
@@ -1523,7 +1541,7 @@ browserApi.onNewTabPrompt((d) => {
 });
 $('newtabPrompt').querySelector('form').onsubmit = (e) => { e.preventDefault(); submitPrompt(); };
 $('newtabPrompt').onmousedown = (e) => { if (e.target === $('newtabPrompt')) send('newtab-cancel'); };
-$('newtabQuery').onkeydown = (e) => { if(expandTextInput($('newtabQuery'),e))return; if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && promptRows.length) { e.preventDefault(); selectPromptResult(nextSuggestion($('newtabResults'),promptSelected,e.key==='ArrowDown'?1:-1),true); } else if (e.key === 'Escape') { e.preventDefault(); send('newtab-cancel'); } };
+$('newtabQuery').onkeydown = (e) => { if(expandTextInput($('newtabQuery'),e) || handleGroupArrow(e,$('newtabResults'),promptRows,promptSelected,selectPromptResult))return; if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && promptRows.length) { e.preventDefault(); selectPromptResult(nextSuggestion($('newtabResults'),promptSelected,e.key==='ArrowDown'?1:-1),true); } else if (e.key === 'Escape') { e.preventDefault(); send('newtab-cancel'); } };
 browserApi.onMenuClosed((d) => {
   if(d.releaseSideFocus && $('side').contains(document.activeElement)) document.activeElement.blur();
   $('newtabPrompt').hidden = !d.resumeSearch;

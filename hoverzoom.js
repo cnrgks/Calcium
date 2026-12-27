@@ -12,7 +12,7 @@
   const DELAY = 220, PAD = 12;
   let useBackgrounds = true;
   let enabled = true, holdingControl = false, pointerInside = false;
-  const shouldPreview = () => enabled !== holdingControl;
+  const shouldPreview = () => (!enabled && pinned) || enabled !== holdingControl;
 
   // Large image URL from a thumbnail (common sites); null if unknown
   function upgrade(src) {
@@ -238,6 +238,7 @@
     spin.style.display = 'none';
   }
   function hide() {
+    if (media) window.calciumZoomVisible?.(false);
     if (pinned) unpinUi();
     wantPin = false;
     sourceKey = null;
@@ -262,6 +263,7 @@
         return;
       }
       box.replaceChildren(m); place();
+      window.calciumZoomVisible?.(true);
       if (wantPin) pin();
     };
     m.onerror = () => {
@@ -400,6 +402,7 @@
   const onControl = (e) => {
     if(e.key!=='Control'||holdingControl===e.ctrlKey)return;
     holdingControl=e.ctrlKey;
+    if (!enabled && pinned) return;
     if(!shouldPreview()){hide();return;}
     const source=pointerInside&&document.elementFromPoint(mx,my);
     if(source)onOver({composedPath:()=>[source],target:source,clientX:mx,clientY:my,ctrlKey:holdingControl});
@@ -407,12 +410,13 @@
   const onKey = (e) => {
     if (e.key === 'Control') { onControl(e); return; }
     if (e.key === 'Escape') { if (media || pinned) { hide(); if (pinned) e.stopPropagation(); } return; }
-    if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.altKey && !e.metaKey && !typing(e.target) && media && box.style.display === 'block') {
+    const zoomShortcut = !e.ctrlKey || (!enabled && holdingControl && !e.shiftKey);
+    if (e.key.toLowerCase() === 's' && zoomShortcut && !e.altKey && !e.metaKey && !typing(e.target) && media && box.style.display === 'block') {
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat && typeof window.calciumZoomDownload === 'function') window.calciumZoomDownload(media.currentSrc || media.src);
       return;
     }
-    if ((e.key === 'z' || e.key === 'Z') && !e.ctrlKey && !e.altKey && !e.metaKey && !typing(e.target)) {
+    if ((e.key === 'z' || e.key === 'Z') && zoomShortcut && !e.altKey && !e.metaKey && !typing(e.target)) {
       if (pinned) { hide(); e.preventDefault(); e.stopPropagation(); return; }
       if (media || timer) { pin(); e.preventDefault(); e.stopPropagation(); }
     }
