@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-qKFTa8V68Bz2IcF4OmqHmSNX7KjBG+s1qfQZlIew65E='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU=' 'sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c=' 'sha256-kd5o/2iC89bXnfDr6+OnovHW09kNsuYMucxSshXNutA='; style-src 'unsafe-inline'; img-src https: http: data: crx: chrome-extension:">
 <script src="i18n.js" integrity="sha256-0uKtOWrNEEVDaduNOy65UFxA4KBUXzyFlVdxYkb8SdU="></script><script src="browser-font.js" integrity="sha256-LpARkaDhQmS9ge9lT5gLIqqQVnLU59w4GZmbo6oKH/c="></script>
 <title>Calcium</title>
 <style>
@@ -321,17 +321,6 @@
   .bubble .bf button:hover { background:var(--hover); }
   .bubble .bf button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
   .bubble .bf button:disabled { opacity:.4; }
-  /* Device chooser list */
-  .bubble .dl { border:1px solid var(--border); border-radius:8px; max-height:236px; overflow-y:auto; margin-top:4px; }
-  .bubble .dr { display:flex; align-items:center; gap:14px; padding:10px 14px; cursor:default; }
-  .bubble .dr + .dr { border-top:1px solid var(--border); }
-  .bubble .dr:hover { background:var(--hover); }
-  .bubble .dr.sel { background:var(--sel); }
-  .bubble .dr svg { width:20px; height:20px; color:var(--dim); flex:none; }
-  .bubble .dr .n { font-size:14px; }
-  .bubble .dr .d { font-size:12px; color:var(--dim); margin-top:2px; }
-  .bubble .wait { padding:22px 12px; text-align:center; color:var(--dim); line-height:1.6; }
-  .bubble .wait .spin { display:inline-block; vertical-align:-3px; margin-right:6px; }
   .empty { padding:8px 16px; color:var(--dim); font-size:12px; white-space:normal; line-height:1.5; }
 
   /* ---------- Find bar ---------- */
@@ -1286,11 +1275,10 @@ function menuAct(id, arg, keep) {
 }
 
 function closeMenu(notify=true) {
-  if (!menu && !chooser) return;
+  if (!menu) return;
   const resumeSearch=menu?.data?.resumeSearch;
 
   menu = null;
-  chooser = null;
   clearTimeout(subTimer);
   pop.hidden = true;
   pop.replaceChildren();
@@ -1481,7 +1469,7 @@ function drawMenu() {
 
 browserApi.onMenuOpen((m) => {
   contextFocusReturn=m.kind==='context' ? (m.data?.resumeSearch ? $('newtabQuery') : m.data?.restoreUi ? document.activeElement : null) : $({volume:'vol',extensions:'ext',site:'lead'}[m.kind]||'menu');
-  chooser = null; menu = m; pop.hidden = false; drawMenu(); focusOverlay(pop);
+  menu = m; pop.hidden = false; drawMenu(); focusOverlay(pop);
 });
 browserApi.onMenuData((d) => { if (menu && menu.kind !== 'volume' && menu.kind !== 'context') { menu.data = d; drawMenu(); } });
 let promptRows = [], promptSelected = 0, promptTyped = '';
@@ -1545,7 +1533,7 @@ $('newtabQuery').onkeydown = (e) => { if(expandTextInput($('newtabQuery'),e) || 
 browserApi.onMenuClosed((d) => {
   if(d.releaseSideFocus && $('side').contains(document.activeElement)) document.activeElement.blur();
   $('newtabPrompt').hidden = !d.resumeSearch;
-  if (menu || chooser) { menu = null; chooser = null; pop.hidden = true; pop.replaceChildren(); }
+  if (menu) { menu = null; pop.hidden = true; pop.replaceChildren(); }
   if (!sug.hidden) { sug.hidden = true; sug.replaceChildren(); sugRows = []; }
   if(d.resumeSearch){contextFocusReturn=null;$('newtabQuery').focus({preventScroll:true});}
   else if (d.refocus !== false) restoreOverlayFocus(); else contextFocusReturn=null;
@@ -1567,16 +1555,9 @@ window.addEventListener('keydown', (e) => {
    if(sub){e.preventDefault();const parent=sub.previousElementSibling;sub.remove();parent?.querySelector('.mi.open')?.focus();return;}
   }
   if (e.key === 'Escape' && prompt) { e.preventDefault(); answerPrompt('dismiss'); return; }
-  if (e.key === 'Escape' && (menu || chooser)) { e.preventDefault(); closeMenu(); }
-  if (e.key === 'Enter' && chooser && chooser.selected && document.activeElement?.classList.contains('dr')) { e.preventDefault(); send('chooser-select', chooser.selected); }
+  if (e.key === 'Escape' && menu) { e.preventDefault(); closeMenu(); }
 });
 
-// ================================================================ Device chooser bubble (opens below the address bar)
-let chooser = null;   // { data, selected }
-const CHOOSER_TITLE = {
-  serial: 'bir seri bağlantı noktasına bağlanmak istiyor', hid: 'bir HID cihazına bağlanmak istiyor',
-  usb: 'bir USB cihazına bağlanmak istiyor', bluetooth: 'bir Bluetooth cihazıyla eşleşmek istiyor'
-};
 // Bubble skeleton: title (+ optional icon) and x, body, bottom buttons
 function bubbleShell(title, icon, onClose) {
   pop.replaceChildren();
@@ -1606,45 +1587,6 @@ function placeBubble(box) {
 }
 function footButton(foot, text, fn) { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; foot.append(b); return b; }
 
-function drawChooser() {
-  if (!chooser) return;
-  const d = chooser.data;
-  if (chooser.selected && !d.devices.some((x) => x.id === chooser.selected)) chooser.selected = null;
-  if (!chooser.selected && d.devices.length === 1) chooser.selected = d.devices[0].id;
-  const old = pop.querySelector('.bubble .dl');
-  const listScroll = old ? old.scrollTop : 0;
-  const { box, body, foot } = bubbleShell(`${d.host || 'Bu site'} ${CHOOSER_TITLE[d.kind] || 'bir cihaza bağlanmak istiyor'}`, null, closeMenu);
-  const list = document.createElement('div'); list.className = 'dl';
-  if (!d.devices.length) {
-    const w = document.createElement('div'); w.className = 'wait';
-    w.innerHTML = '<span class="spin"></span>Uyumlu cihaz aranıyor...<br>Cihazın takılı ve açık olduğundan emin olun.';
-    list.appendChild(w);
-  }
-  for (const dev of d.devices) {
-    const r = document.createElement('div');
-    r.tabIndex=0;r.setAttribute('role','option');r.setAttribute('aria-selected',String(dev.id===chooser.selected));
-    r.onkeydown=e=>{if(e.key===' '){e.preventDefault();r.click();}};
-    r.className = 'dr' + (dev.id === chooser.selected ? ' sel' : '');
-    r.innerHTML = PI.serial;
-    const tx = document.createElement('div');
-    const n = document.createElement('div'); n.className = 'n'; n.textContent = dev.name;
-    const s = document.createElement('div'); s.className = 'd'; s.textContent = dev.detail || '';
-    tx.append(n, s);
-    r.append(tx);
-    r.onclick = () => { chooser.selected = dev.id; drawChooser(); };
-    r.ondblclick = () => send('chooser-select', dev.id);
-    list.appendChild(r);
-  }
-  body.append(list);
-  footButton(foot, 'İptal', closeMenu);
-  const ok = footButton(foot, 'Bağlan', () => { if (chooser && chooser.selected) send('chooser-select', chooser.selected); });
-  ok.disabled = !chooser.selected;
-  list.scrollTop = listScroll || 0;
-  placeBubble(box);
-  focusOverlay(box, foot.querySelector('button'));
-}
-
-// ---------- Permission / confirm bubble (location, camera, notifications, extension install...)
 let prompt = null;
 function answerPrompt(answer) {
   if (!prompt) return;
@@ -1671,11 +1613,9 @@ function drawPrompt() {
   // Start on the safe decision; Enter must not grant permission by accident.
   focusOverlay(box, foot.querySelector('button'));
 }
-browserApi.onPromptOpen((d) => { contextFocusReturn=null; menu = null; chooser = null; prompt = d; pop.hidden = false; drawPrompt(); });
+browserApi.onPromptOpen((d) => { if (!['ext','risky-download'].includes(d.kind)) return; contextFocusReturn=null; menu = null; prompt = d; pop.hidden = false; drawPrompt(); });
 browserApi.onPromptClose(() => { if (prompt) { prompt = null; pop.hidden = true; pop.replaceChildren(); } });
 
-browserApi.onChooserOpen((d) => { contextFocusReturn=null; menu = null; chooser = { data: d, selected: null }; pop.hidden = false; drawChooser(); });
-browserApi.onChooserData((d) => { if (chooser) { chooser.data = d; drawChooser(); } });
 window.addEventListener('blur', () => send('side-focus',false));
 
 const anchorOf = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.bottom, right: r.right }; };

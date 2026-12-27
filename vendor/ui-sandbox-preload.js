@@ -18,8 +18,6 @@ contextBridge.exposeInMainWorld('browserApi', {
   onMenuOpen: (fn) => ipcRenderer.on('menu-open', (_e, d) => fn(d)),
   onMenuData: (fn) => ipcRenderer.on('menu-data', (_e, d) => fn(d)),
   onMenuClosed: (fn) => ipcRenderer.on('menu-closed', (_e, d) => fn(d || {})),
-  onChooserOpen: (fn) => ipcRenderer.on('chooser-open', (_e, d) => fn(d)),
-  onChooserData: (fn) => ipcRenderer.on('chooser-data', (_e, d) => fn(d)),
   onPromptOpen: (fn) => ipcRenderer.on('prompt-open', (_e, d) => fn(d)),
   onPromptClose: (fn) => ipcRenderer.on('prompt-close', () => fn()),
   onNewTabResults: (fn) => ipcRenderer.on('newtab-results', (_e, d) => fn(d)),

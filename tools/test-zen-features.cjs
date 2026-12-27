@@ -59,10 +59,17 @@ app.whenReady().then(async()=>{
  await key('Tab');assert.equal(await win.webContents.executeJavaScript('document.activeElement.textContent'),'First','Tab stays in the menu');
  await key('Escape');assert.equal(await win.webContents.executeJavaScript('document.activeElement.id'),'url','dismissal restores address editing without opening search');
  win.webContents.send('prompt-open',{id:1,title:'Permission',rows:[],cancel:'Block',ok:'Allow'});await new Promise(r=>setTimeout(r,30));
- assert.equal(await win.webContents.executeJavaScript('document.activeElement.textContent'),'Block','permission starts on safe action');
- await key('Tab',true);assert.equal(await win.webContents.executeJavaScript('document.activeElement.className'),'bx');
- await key('Tab',true);assert.equal(await win.webContents.executeJavaScript('document.activeElement.textContent'),'Allow','Shift+Tab wraps within permission bubble');
- win.webContents.send('prompt-close');await new Promise(r=>setTimeout(r,20));
+ win.webContents.send('chooser-open',{kind:'usb',devices:[]});await new Promise(r=>setTimeout(r,30));
+ assert(await win.webContents.executeJavaScript("!document.querySelector('#pop .bubble') && document.activeElement.id==='url'"),'legacy prompt messages cannot show a bubble or steal focus');
+ for(const kind of ['ext','risky-download']){
+  win.webContents.send('prompt-open',{id:1,kind,title:'Confirm',rows:[],cancel:'Cancel',ok:'Approve'});
+  await new Promise(r=>setTimeout(r,50));
+  assert.equal(await win.webContents.executeJavaScript('document.activeElement.textContent'),'Cancel');
+  await key('Tab',true);assert.equal(await win.webContents.executeJavaScript('document.activeElement.className'),'bx');
+  await key('Tab',true);assert.equal(await win.webContents.executeJavaScript('document.activeElement.textContent'),'Approve');
+  await key('Escape');
+  assert(await win.webContents.executeJavaScript('document.querySelector("#pop").hidden'));
+ }
  win.webContents.send('newtab-prompt',{searchName:'Google'});await new Promise(r=>setTimeout(r,100));
  assert.equal(await win.webContents.executeJavaScript(`document.querySelector('#newtabPrompt').hidden`),false);
  const inputTop=await win.webContents.executeJavaScript(`document.querySelector('#newtabQuery').getBoundingClientRect().top`);

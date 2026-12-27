@@ -23,7 +23,7 @@ const { components } = require('electron');
 const I18N = require('./i18n');
 const path = require('path');
 const fs = require('fs');
-const {webOpenable,extensionOpenable,externalScheme,riskyDownload,markDownloadedFile}=require('./browser-security');
+const {webOpenable,extensionOpenable,riskyDownload,markDownloadedFile}=require('./browser-security');
 const fsp = require('fs/promises');
 const { pathToFileURL } = require('url');
 const { createThreatProtection } = require('./threat-protection');
@@ -767,26 +767,9 @@ async function clearGoogleData() {
 }
 
 // ---------------------------------------------------------------- Session
-const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
 const hostOf = (u) => { try { return new URL(u).host; } catch { return u || ''; } };
 
-// ---------------------------------------------------------------- Permission bubble (like Chrome)
-// Bubble below the left of the address bar: "<site> wants to: [icon] Know your location  [Block] [Allow]".
-// Multiple requests in the same window are asked in turn. No extra window/process; drawn in the UI layer.
-const PERM_TEXT = {
-  geolocation: { icon: 'location', text: 'Konumunuzu bilmek' },
-  notifications: { icon: 'bell', text: 'Bildirim göstermek' },
-  'display-capture': { icon: 'screen', text: 'Ekranınızı görmek' },
-  openExternal: { icon: 'open', text: 'Bilgisayarınızdaki bir uygulamayı açmak' },
-  media: { icon: 'camera', text: 'Kameranızı kullanmak' }
-};
-function mediaText(details) {
-  const t = (details && details.mediaTypes) || [];
-  const rows = [];
-  if (t.includes('video') || !t.length) rows.push({ icon: 'camera', text: 'Kameranızı kullanmak' });
-  if (t.includes('audio')) rows.push({ icon: 'mic', text: 'Mikrofonunuzu kullanmak' });
-  return rows;
-}
+const wcOfFrame = (f) => { try { return f ? webContents.fromFrame(f) : null; } catch { return null; } };
 // The "It can:" list from Chrome's add-extension dialog
 function extPermissionRows(m) {
   m = m || {};
@@ -822,6 +805,7 @@ function extPermissionRows(m) {
 const prompts = [];   // { id, w, data, resolve, shown }
 let promptSeq = 1;
 function askPrompt(data) {
+  if (!['ext','risky-download'].includes(data.kind)) return Promise.resolve('dismiss');
   return new Promise((resolve) => {
     const p = { id: promptSeq++, w: W, data, resolve, shown: false };
     prompts.push(p);
@@ -838,6 +822,7 @@ function showPrompt(p) {
     raiseUi();
     layout();
     ui.webContents.focus();
+    if (p.data.kind === 'risky-download' && downloadPanels.get(p.w)?.isFocused()) win.focus();
     send('prompt-open', { id: p.id, ...p.data });
   });
 }
@@ -855,7 +840,7 @@ function settlePrompt(p, answer) {
   });
 }
 function answerPrompt(arg) {
-  const p = prompts.find((x) => x.id === (arg && arg.id));
+  const p = prompts.find((x) => x.w === W && x.shown && x.id === (arg && arg.id));
   if (p) settlePrompt(p, arg.answer === 'ok' ? 'ok' : arg.answer === 'cancel' ? 'cancel' : 'dismiss');
 }
 
@@ -924,50 +909,27 @@ function setupSession(ses = mainSes, incognito = false) {
     'mediaKeySystem', 'speaker-selection', 'persistent-storage'
   ]);
   const deviceKinds = new Set(['hid', 'usb', 'serial', 'bluetooth']);
-  // Like Chrome, the decision is asked in a bubble below the address bar (askPermission). Allow / Block are
-  // remembered; closing (x) or clicking outside only denies this once. In incognito, decisions are not persisted.
+  // Reuse explicit grants only. All other prompts behave as if closed with X,
+  // without changing focus or persisting an allow/block decision.
+  const remembered = new Set(['geolocation','notifications','display-capture','media']);
   const perms = incognito ? incognitoPerms : settings.sitePerms;
-  const known = (key) => (key in perms ? perms[key] : key in settings.sitePerms && settings.sitePerms[key] === false ? false : undefined);
-  ses.setPermissionRequestHandler((wc, permission, cb, details) => {
-    if (alwaysAllow.has(permission) || deviceKinds.has(permission)) return cb(true);
-    if (permission==='storage-access'||permission==='top-level-storage-access') return cb(false);
-    if (!Object.hasOwn(PERM_TEXT,permission)) return cb(false);
-    if (permission==='openExternal') {
-      const origin=normalizedOrigin(details?.requestingUrl||wc?.getURL());
-      const scheme=externalScheme(details?.externalURL);
-      if(!origin||!normalizedOrigin(wc?.getURL())||!scheme)return cb(false);
-      const owner=winOfWc(wc);if(!owner)return cb(false);useWin(owner);
-      const documentURL=wc.getURL();
-      const text=T('Harici uygulama açılacak:')+' '+scheme+':';
-      askPrompt({host:hostOf(origin),title:T('Bu isteğe yalnızca bu kez izin verilsin mi?'),rows:[{icon:'globe',text}],ok:'İzin ver',cancel:'Engelle',kind:'perm'}).then(r=>cb(r==='ok'&&!wc.isDestroyed()&&wc.getURL()===documentURL),()=>cb(false));
-      return;
-    }
-    const origin = normalizedOrigin(details?.requestingUrl || wc?.getURL());
-    if(!origin)return cb(false);
-    const key = origin + '|' + permission;
-    const finish=allowed=>{if(allowed&&['media','display-capture'].includes(permission)){const tab=byWcId.get(wc?.id);if(tab)tab.mediaPermission=true;}cb(allowed);};
-    const k = known(key);
-    if (k !== undefined) return finish(k);
-    // Match closing the notification prompt without saving a site decision.
-    if (permission === 'notifications') return finish(false);
-    const w = winOfWc(wc);
-    if (!w) return cb(false);
-    useWin(w);
-    const want = permission === 'media' ? mediaText(details) : PERM_TEXT[permission];
-    askPrompt({ host: hostOf(origin), title: `${hostOf(origin)} şunu istiyor:`, rows: [].concat(want), ok: 'İzin ver', cancel: 'Engelle', kind: 'perm' }).then((r) => {
-      if (r !== 'dismiss') { perms[key] = r === 'ok'; if (!incognito) saveSettings(); }
-      finish(r === 'ok');
-    });
-  });
-  ses.setPermissionCheckHandler((_wc, permission, origin) => {
+  const allowed = (permission, url) => {
     if (alwaysAllow.has(permission) || deviceKinds.has(permission)) return true;
-    if(['openExternal','storage-access','top-level-storage-access'].includes(permission))return false;
-    origin=normalizedOrigin(origin);if(!origin)return false;
-    if(!Object.hasOwn(PERM_TEXT,permission))return false;
-    const k = known(origin + '|' + permission);
-    if (k !== undefined) return k;
-    return false;
+    if (!remembered.has(permission)) return false;
+    const origin = normalizedOrigin(url);
+    return !!origin && perms[origin + '|' + permission] === true;
+  };
+  ses.setPermissionRequestHandler((wc, permission, cb, details) => {
+    // Never pass web content's external protocols to the OS.
+    if (permission === 'openExternal') return cb(false);
+    const ok = allowed(permission, details?.requestingUrl || wc?.getURL());
+    if (ok && (permission === 'media' || permission === 'display-capture')) {
+      const tab = byWcId.get(wc?.id);
+      if (tab) tab.mediaPermission = true;
+    }
+    cb(ok);
   });
+  ses.setPermissionCheckHandler((_wc, permission, origin) => allowed(permission, origin));
 
   setupDevices(ses, incognito);
   if (incognito) ensureUBlock(ses);   // the main session is decided by startBlocking()
@@ -1028,97 +990,17 @@ function notifyDownload(d) {
 // ---------------------------------------------------------------- Device support (WebHID / WebUSB / Serial / Bluetooth)
 // Used by sites like ATK, VIA, Razer/Logitech web drivers, Arduino web uploader, ESP web flasher.
 const devicePolicies = new Map();
-const hex4 = (n) => (typeof n === 'number' ? n.toString(16).padStart(4, '0') : String(n || '').replace(/^0x/i, '')).toUpperCase();
-
-const KIND_LABEL = { hid: 'HID cihazı', usb: 'USB cihazı', serial: 'seri bağlantı noktası', bluetooth: 'Bluetooth cihazı' };
-const hidInfo = (d) => ({ id: d.deviceId, name: d.name || 'Bilinmeyen HID cihazı', detail: `VID ${hex4(d.vendorId)} · PID ${hex4(d.productId)}`, raw: d });
-const usbInfo = (d) => ({ id: d.deviceId, name: [d.manufacturerName, d.productName].filter(Boolean).join(' ') || 'Bilinmeyen USB cihazı', detail: `VID ${hex4(d.vendorId)} · PID ${hex4(d.productId)}`, raw: d });
-const serialInfo = (p) => ({ id: p.portId, name: p.displayName || p.portName || 'Seri bağlantı noktası', detail: [p.portName, p.vendorId ? `VID ${hex4(p.vendorId)} · PID ${hex4(p.productId)}` : ''].filter(Boolean).join(' · '), raw: p });
-const btInfo = (d) => ({ id: d.deviceId, name: d.deviceName || 'Bilinmeyen cihaz (' + d.deviceId + ')', detail: d.deviceId, raw: d });
-
-// Device chooser: a bubble below the address bar, like in Chrome.
-// No extra window/process; drawn in the existing UI layer.
-let chooser = null;
-function openChooser(kind, origin, list, wc) {
-  if (chooser) finishChooser(null);
-  const ow = winOfWc(wc);
-  if (ow) useWin(ow);
-  return new Promise((resolve) => {
-    chooser = { kind, origin, devices: new Map(), resolve, w: W };
-    for (const d of list) chooser.devices.set(d.id, d);
-    if (!win || !ui) { finishChooser(null); return; }
-    overlayOpen = true;
-    overlayKind = 'chooser';
-    raiseUi();
-    layout();
-    ui.webContents.focus();
-    send('chooser-open', chooserData());
-  });
+function cancelDeviceSelection(event, _devices, callback) {
+  event.preventDefault();
+  callback('');
 }
-function finishChooser(id) {
-  const c = chooser;
-  if (!c) return;
-  chooser = null;
-  const entry = id ? c.devices.get(id) || null : null;
-  c.resolve(entry);
-  if (c.w) useWin(c.w);
-  if (overlayKind === 'chooser') closeOverlay();
-}
-function chooserData() {
-  return {
-    kind: chooser.kind, label: KIND_LABEL[chooser.kind], host: hostOf(chooser.origin),
-    devices: [...chooser.devices.values()].map(({ id, name, detail }) => ({ id, name, detail }))
-  };
-}
-function pushChooser() { if (chooser) inWin(chooser.w, () => send('chooser-data', chooserData())); }
-const chooserAdd = (kind, d) => { if (chooser && chooser.kind === kind && d.id) { chooser.devices.set(d.id, d); pushChooser(); } };
-const chooserRemove = (kind, id) => { if (chooser && chooser.kind === kind) { chooser.devices.delete(id); pushChooser(); } };
-
-function frameOrigin(details, fallbackWc) {
-  const u = (details && details.frame && details.frame.url) || (fallbackWc && !fallbackWc.isDestroyed() && fallbackWc.getURL()) ||
-    '';
-  return originOf(u);
-}
-
-const wcOfFrame = (f) => { try { return f ? webContents.fromFrame(f) : null; } catch { return null; } };
 function setupDevices(ses, incognito = false) {
   const policy=createDevicePolicy({incognito,getSaved:()=>settings.deviceGrants,save:g=>{settings.deviceGrants.push(g);saveSettings();}});
   devicePolicies.set(ses,policy);
-  // ---- WebHID (ATK, VIA, gaming mouse/keyboard software)
-  ses.on('select-hid-device', (event, details, callback) => {
-    event.preventDefault();
-    const origin = frameOrigin(details);
-    openChooser('hid', origin, (details.deviceList || []).map(hidInfo), wcOfFrame(details.frame)).then((entry) => {
-      const allowed=entry&&policy.grant('hid', origin, entry.raw, entry.id);
-      callback(allowed ? entry.id : '');
-    });
-  });
-  ses.on('hid-device-added', (_e, details) => details && details.device && chooserAdd('hid', hidInfo(details.device)));
-  ses.on('hid-device-removed', (_e, details) => details && details.device && chooserRemove('hid', details.device.deviceId));
-
-  // ---- WebUSB
-  ses.on('select-usb-device', (event, details, callback) => {
-    event.preventDefault();
-    const origin = frameOrigin(details);
-    openChooser('usb', origin, (details.deviceList || []).map(usbInfo), wcOfFrame(details.frame)).then((entry) => {
-      const allowed=entry&&policy.grant('usb', origin, entry.raw, entry.id);
-      callback(allowed ? entry.id : undefined);
-    });
-  });
-  ses.on('usb-device-added', (_e, device) => device && chooserAdd('usb', usbInfo(device)));
-  ses.on('usb-device-removed', (_e, device) => device && chooserRemove('usb', device.deviceId));
-
-  // ---- Web Serial (Arduino / ESP32 web uploaders)
-  ses.on('select-serial-port', (event, portList, wc, callback) => {
-    event.preventDefault();
-    const origin = frameOrigin(null, wc);
-    openChooser('serial', origin, (portList || []).map(serialInfo), wc).then((entry) => {
-      const allowed=entry&&policy.grant('serial', origin, entry.raw, entry.id);
-      callback(allowed ? entry.id : '');
-    });
-  });
-  ses.on('serial-port-added', (_e, port) => port && chooserAdd('serial', serialInfo(port)));
-  ses.on('serial-port-removed', (_e, port) => port && chooserRemove('serial', port.portId));
+  // Closing a device picker selects no device and creates no grant.
+  ses.on('select-hid-device', cancelDeviceSelection);
+  ses.on('select-usb-device', cancelDeviceSelection);
+  ses.on('select-serial-port', (event, ports, _wc, callback) => cancelDeviceSelection(event, ports, callback));
 
   // ---- Previously allowed devices (remembered across page reloads / browser restarts)
   ses.setDevicePermissionHandler((details) => {
@@ -1143,17 +1025,7 @@ function setupDevices(ses, incognito = false) {
 
 // Web Bluetooth selection comes through webContents
 function attachBluetooth(wc) {
-  let pending = null;
-  wc.on('select-bluetooth-device', (event, devices, callback) => {
-    event.preventDefault();
-    const list = (devices || []).map(btInfo);
-    if (pending) { list.forEach((d) => chooserAdd('bluetooth', d)); return; }
-    pending = callback;
-    openChooser('bluetooth', originOf(wc.getURL()), list, wc).then((entry) => {
-      const cb = pending; pending = null;
-      cb(entry ? entry.id : '');
-    });
-  });
+  wc.on('select-bluetooth-device', cancelDeviceSelection);
 }
 
 // ---------------------------------------------------------------- Tabs
@@ -2478,7 +2350,6 @@ ipcMain.on('ui', (e, cmd, arg) => {
     case 'menu': openOverlay(arg); break;
     case 'menu-close': closeOverlay(true, true); break;
     case 'restore-ui-focus': if (!overlayOpen && win?.isFocused()) ui.webContents.focus(); break;
-    case 'chooser-select': finishChooser(arg); break;
     case 'context-action': runContextAction(arg); break;
     case 'menu-action': menuAction(arg && arg.id, arg && arg.arg); break;
     case 'shield': showShieldMenu(arg); break;
@@ -2645,7 +2516,6 @@ function setSetting(key, value, needsRestart) {
 function openOverlay(arg) {
   if (!win || !ui || overlayKind === 'prompt') return;
   if (overlayKind === 'tabsearch') closeOverlay(false);
-  if (chooser) finishChooser(null);
   overlayOpen = true;
   overlayKind = 'menu';
   raiseUi();
@@ -2664,7 +2534,6 @@ function closeOverlay(refocus = true, resumeContext = false) {
     send('tab-search-close');
     if(vertical()&&settings.verticalAutoHide)openSide();
   }
-  if (kind === 'chooser' && chooser) finishChooser(null);   // clicked outside: cancel
   if (kind === 'side') {
     const selectionChanged = clearTabSelection();
     W.sideKeyboardFocus=false;
@@ -3324,7 +3193,7 @@ function showTabMenu(arg) {
     { type: 'separator' },
     { label: multiple ? 'Seçili sekmeleri yenile' : 'Yenile', enabled: group.some(x => !!x.view), click: () => group.forEach(x => { if(liveTabView(x)) x.view.webContents.reload(); }) },
     {label:multiple?'Seçili sekmeleri otomatik uyutma':'Bu sekmeyi otomatik uyutma',type:'checkbox',checked:allSleepExcluded,click:()=>setTabSleepExclusion(selected,!allSleepExcluded)},
-    ...(settings.savedTabsEnabled&&group.some(x=>require('./saved-tabs').validUrl(x.url))?[{label:multiple?'Seçili sekmeleri kasaya gönder':'Sekmeyi kasaya gönder',click:()=>{try{sendTabsToVault(selected);}catch(error){askPrompt({kind:'perm',title:'Sekme kaydedilemedi',rows:[{icon:'open',text:error.message}],ok:'Tamam',cancel:'Kapat'});}}}]:[]),
+    ...(settings.savedTabsEnabled&&group.some(x=>require('./saved-tabs').validUrl(x.url))?[{label:multiple?'Seçili sekmeleri kasaya gönder':'Sekmeyi kasaya gönder',click:()=>{try{sendTabsToVault(selected);}catch(error){console.warn('Sekme kaydedilemedi',error.message);}}}]:[]),
     { label: multiple ? (uiLang() === 'en' ? 'Put selected tabs to sleep' : 'Seçili sekmeleri uyut') : 'Sekmeyi uyut', enabled: group.some(liveTabView), click: () => sleepTabSelection(selected) },
     { label: T('Bu sekme hariç tüm sekmeleri uyut'), enabled: tabs.some(tab=>tab!==t&&liveTabView(tab)), click: () => {
       if(activeId!==t.id)activateTab(t.id);
@@ -3396,7 +3265,7 @@ function showContextMenu(wc, p) {
   }
   const vaultTab=byWcId.get(wc.id);
   if(settings.savedTabsEnabled&&vaultTab&&require('./saved-tabs').validUrl(vaultTab.url)){
-    items.push({type:'separator'},{label:'Sekmeyi kasaya gönder',click:()=>inWin(vaultTab.w,()=>{try{sendTabToVault(vaultTab.id);}catch(error){askPrompt({kind:'perm',title:'Sekme kaydedilemedi',rows:[{icon:'open',text:error.message}],ok:'Tamam',cancel:'Kapat'});}})});
+    items.push({type:'separator'},{label:'Sekmeyi kasaya gönder',click:()=>inWin(vaultTab.w,()=>{try{sendTabToVault(vaultTab.id);}catch(error){console.warn('Sekme kaydedilemedi',error.message);}})});
   }
   if (extensions) {
     try {
@@ -3583,7 +3452,7 @@ async function downloadAction(cmd, id) {
   switch (cmd) {
     case 'dl-open': if (d&&d.state==='completed'&&(!d.incognito||W?.incognito)) {
       if(riskyDownload(d.file)){
-        const r=await askPrompt({title:T('Bu dosya bilgisayarınızda kod çalıştırabilir'),rows:[{icon:'open',text:d.name}],note:T('Yalnızca kaynağına güveniyorsanız açın.'),ok:'Aç',cancel:'İptal',kind:'perm'});
+        const r=await askPrompt({title:T('Bu dosya bilgisayarınızda kod çalıştırabilir'),rows:[{icon:'open',text:d.name}],note:T('Yalnızca kaynağına güveniyorsanız açın.'),ok:'Aç',cancel:'İptal',kind:'risky-download'});
         if(r!=='ok')break;
       }
       await markDownloadedFile(d.file);
@@ -3998,7 +3867,7 @@ function createWindow(opts = {}) {
     if (cmd === 'browser-forward') goForward();
   });
   on('focus', () => { w.focusedAt = Date.now(); });
-  on('blur', () => { const tab=activeTab();if(tab)tab.rightPointerDown=false;if (overlayOpen && overlayKind !== 'chooser' && overlayKind !== 'prompt') closeOverlay(false); });
+  on('blur', () => { const tab=activeTab();if(tab)tab.rightPointerDown=false;if (overlayOpen && overlayKind !== 'prompt') closeOverlay(false); });
   on('swipe', (_e, dir) => { if (dir === 'left') goBack(); if (dir === 'right') goForward(); });
   // Save the session while the last normal window closes (it is then removed from the list)
   for(const event of ['move','resize','maximize','unmaximize','enter-full-screen','leave-full-screen'])on(event,()=>rememberWindowPlacement(w));
@@ -4028,8 +3897,10 @@ function closedWindow(w) {
     try { if(!view.webContents.isDestroyed())view.webContents.close(); } catch {}
   }
   try { if (w.ui && !w.ui.webContents.isDestroyed()) w.ui.webContents.close(); } catch {}
-  if (chooser && chooser.w === w) { const c = chooser; chooser = null; c.resolve(null); }
-  for (const p of prompts.filter((p) => p.w === w)) settlePrompt(p, 'dismiss');
+  for (const p of prompts.filter(p => p.w === w)) {
+    prompts.splice(prompts.indexOf(p), 1);
+    p.resolve('dismiss');
+  }
   w.win = null; w.ui = null;
   windows.splice(windows.indexOf(w), 1);
   if (W === w) {
